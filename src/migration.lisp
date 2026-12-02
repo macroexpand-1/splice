@@ -49,7 +49,7 @@ what touching an obsolete instance does. PHASE is :forward, :backward or
   "Everything class migration tracks. The ledger outlives the entry until
 a rollback or sealing"
   (lock (sb-thread:make-mutex :name "splice migration") :read-only t)
-  (registry (make-hash-table :test #'eq) :read-only t)   ; class name => migration entry (in-flight)
+  (registry (make-hash-table :test #'eq :synchronized t) :read-only t)   ; class name => migration entry (in-flight)
   (ledgers (make-hash-table :test #'equal) :read-only t) ; (set-name . class-name) => class-ledger
   ;; mutable
   (journal-seq 0))
@@ -69,7 +69,8 @@ UPDATE-INSTANCE-FOR-REDEFINED-CLASS and INITIALIZE-INSTANCE")
   "defclass-style slot spec -> ensure-class canonical plist."
   (destructuring-bind (name &rest opts) (if (listp spec) spec (list spec))
     (let ((initform nil) (initfunction nil) (initargs '())
-          (readers '()) (writers '()) (type t))
+          (readers '()) (writers '()) (type t)
+          (allocation :instance) (documentation nil))
       (loop for (key val) on opts by #'cddr
             do (ecase key
                  (:initform (setf initform val
@@ -79,10 +80,15 @@ UPDATE-INSTANCE-FOR-REDEFINED-CLASS and INITIALIZE-INSTANCE")
                  (:writer (push val writers))
                  (:accessor (push val readers)
                   (push `(setf ,val) writers))
-                 (:type (setf type val))))
+                 (:type (setf type val))
+                 (:allocation (setf allocation val))
+                 (:documentation (setf documentation val))
+                 (t (error "slot ~a has option ~s, which splice does not know"
+                           name key))))
       (list :name name :initform initform :initfunction initfunction
             :initargs (nreverse initargs) :readers (nreverse readers)
-            :writers (nreverse writers) :type type))))
+            :writers (nreverse writers) :type type
+            :allocation allocation :documentation documentation))))
 
 (defun capture-class-shape (class-name)
   "Current direct-slot specs and superclass names: what rollback restores."
@@ -96,7 +102,9 @@ UPDATE-INSTANCE-FOR-REDEFINED-CLASS and INITIALIZE-INSTANCE")
                      :initargs (sb-mop:slot-definition-initargs sd)
                      :readers (sb-mop:slot-definition-readers sd)
                      :writers (sb-mop:slot-definition-writers sd)
-                     :type (sb-mop:slot-definition-type sd)))
+                     :type (sb-mop:slot-definition-type sd)
+                     :allocation (sb-mop:slot-definition-allocation sd)
+                     :documentation (documentation sd t)))
              (sb-mop:class-direct-slots class))
      (mapcar #'class-name (sb-mop:class-direct-superclasses class)))))
 
@@ -106,27 +114,39 @@ UPDATE-INSTANCE-FOR-REDEFINED-CLASS and INITIALIZE-INSTANCE")
                        :direct-slots slot-specs
                        :metaclass (class-of (find-class class-name))))
 
+(defun slot-spec-name (spec)
+  (getf spec :name))
+
+(defun spec-named-in (name specs)
+  "Spec in SPECS named NAME or NIL"
+  (find name specs :key #'slot-spec-name))
+
+(defun merge-accessors (old-spec new-spec)
+  "OLD-SPEC now with NEW-SPEC's readers and writers added"
+  (let ((spec (copy-list old-spec)))
+    (setf (getf spec :readers) (union (getf old-spec :readers) (getf new-spec :readers)
+                                      :test #'equal)
+          (getf spec :writers) (union (getf old-spec :writers) (getf new-spec :writers)
+                                      :test #'equal))
+    spec))
+
 (defun class-patch-union-slots (cp)
   "Old slots plus added ones; dropped slots stay until promotion."
-  (append (class-patch-old-slot-specs cp)
-          (remove-if (lambda (spec)
-                       (find (getf spec :name)
-                             (class-patch-old-slot-specs cp)
-                             :key (lambda (s) (getf s :name))))
-                     (mapcar #'canonicalize-slot-spec
-                             (class-patch-add-slots cp)))))
+  (let ((old (class-patch-old-slot-specs cp))
+        (added (class-patch-added-slot-specs cp)))
+    (append (mapcar (lambda (spec)
+                      (let ((new (spec-named-in (slot-spec-name spec) added)))
+                        (if new (merge-accessors spec new) spec)))
+                    old)
+            (remove-if (lambda (spec) (spec-named-in (slot-spec-name spec) old))
+                       added))))
 
 (defun class-patch-final-slots (cp)
   "Old slots − dropped + added: the shape promotion makes permanent."
   (append (remove-if (lambda (spec)
-                       (member (getf spec :name) (class-patch-drop-slots cp)))
+                       (member (slot-spec-name spec) (class-patch-drop-slots cp)))
                      (class-patch-old-slot-specs cp))
-          (remove-if (lambda (spec)
-                       (find (getf spec :name)
-                             (class-patch-old-slot-specs cp)
-                             :key (lambda (s) (getf s :name))))
-                     (mapcar #'canonicalize-slot-spec
-                             (class-patch-add-slots cp)))))
+          (class-patch-added-slot-specs cp)))
 
 (defun slot-state (instance name)
   (if (slot-boundp instance name)
@@ -447,8 +467,7 @@ shape. Forward migration then runs lazily, on first touch."
                      (class-patch-old-superclass-names cp))
   (audit :class-shape :class (class-patch-class-name cp) :shape :union
                       :patch-set (patch-set-name ps)
-                      :added (mapcar (lambda (s) (getf (canonicalize-slot-spec s) :name))
-                                     (class-patch-add-slots cp))
+                      :added (mapcar #'slot-spec-name (class-patch-added-slot-specs cp))
                       :retained-drops (class-patch-drop-slots cp)))
 
 (defun touch-instance (instance)

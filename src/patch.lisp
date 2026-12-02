@@ -5,7 +5,7 @@
 (defvar *contract-context* nil
   "Bound to the patch set while its contracts run, so SPLICE:NEW resolves.")
 
-(defvar *shim-factories* (make-hash-table :test #'eql)
+(defvar *shim-factories* (make-hash-table :test #'eql :synchronized t)
   "Shim factories compiled once per arity. Skipping &REST/APPLY cuts canary
 call cost from ~2x to ~1.5x.")
 
@@ -67,7 +67,8 @@ OTHER-KEYS is :ALLOWED)."
 
 (defmacro defpatch-set (name (&key description ticket (ramp ''(5 25 100))
                                 paired-fallback (alpha 0.01d0) (beta 0.05d0)
-                                (min-effect 0.3d0) (stage-limit 40000))
+                                (min-effect 0.3d0) (stage-limit 40000)
+                                (retention-seconds 3600))
                         &body clauses)
   "Declare a coherent patch set. Clauses:
   (:function name lambda-form)
@@ -81,6 +82,7 @@ OTHER-KEYS is :ALLOWED)."
                     :ramp ,ramp :paired-fallback ,paired-fallback
                     :alpha ,alpha :beta ,beta
                     :min-effect ,min-effect :stage-limit ,stage-limit
+                    :retention-seconds ,retention-seconds
                     :fn-patches (list ,@(clause-forms :function clauses))
                     :method-patches (list ,@(clause-forms :method clauses))
                     :class-patches (list ,@(clause-forms :class clauses))
@@ -209,10 +211,17 @@ call OLD accepts, or :COVERS"
     (remove-if-not (lambda (name) (member name theirs))
                    (mapcar #'fn-patch-name (patch-set-fn-patches ps)))))
 
+(defun shared-class-names (ps other)
+  "Names of the classes both PS and OTHER patch in PS's order"
+  (let ((theirs (mapcar #'class-patch-class-name (patch-set-class-patches other))))
+    (remove-if-not (lambda (name) (member name theirs))
+                   (mapcar #'class-patch-class-name (patch-set-class-patches ps)))))
+
 (defun check-overlap (ps)
   "At most one in-flight canary per function (Erlang's two-version cap)."
   (dolist (other (other-in-flight-sets ps))
-    (let ((shared (shared-function-names ps other)))
+    (let ((shared (append (shared-function-names ps other)
+                          (shared-class-names ps other))))
       (when shared
         (veto ps :static-overlap
               (format nil "~a is already in flight in set ~a"
@@ -270,15 +279,47 @@ method for rollback."
                     (method-patch-specializer-names mp))))
     (setf (method-patch-old-method mp) method)))
 
+(defun check-no-subclasses (ps cp)
+  "Veto PS when CP's class has subclasses whose instances migration would skip"
+  (let ((subclasses (sb-mop:class-direct-subclasses
+                     (find-class (class-patch-class-name cp)))))
+    (when subclasses
+      (veto ps :has-subclasses
+            (format nil "class ~a has subclasses ~{~a~^, ~}"
+                    (class-patch-class-name cp) (mapcar #'class-name subclasses))))))
+
+(defun canonical-added-slots (ps cp)
+  "CP's added slot specs (canonicalized). Vetoes PS on a spec that doesn't canonicalize"
+  (handler-case (mapcar #'canonicalize-slot-spec (class-patch-add-slots cp))
+    (error (e) (veto ps :bad-slot-spec (princ-to-string e)))))
+
+(defun check-added-slots (ps cp added)
+  "Veto PS when an added slot names an old slot that CP doesn't drop"
+  (let ((clash (find-if (lambda (spec)
+                          (and (spec-named-in (slot-spec-name spec)
+                                              (class-patch-old-slot-specs cp))
+                               (not (member (slot-spec-name spec)
+                                            (class-patch-drop-slots cp)))))
+                        added)))
+    (when clash
+      (veto ps :slot-conflict
+            (format nil  "~a adds ~a, an existing slot it does not drop"
+                    (class-patch-class-name cp) (slot-spec-name clash))))))
+
 (defun capture-old-class (ps cp)
-  "Check CP's class exists, then record its current shape for rollback."
+  "Check CP's class can be patched. If it can, record its current setup for rollback
+and its added slots (canonicalized)"
   (unless (find-class (class-patch-class-name cp) nil)
     (veto ps :static-missing
           (format nil "class ~a does not exist" (class-patch-class-name cp))))
+  (check-no-subclasses ps cp)
   (multiple-value-bind (slots supers)
       (capture-class-shape (class-patch-class-name cp))
     (setf (class-patch-old-slot-specs cp) slots
-          (class-patch-old-superclass-names cp) supers)))
+          (class-patch-old-superclass-names cp) supers))
+  (let ((added (canonical-added-slots ps cp)))
+    (check-added-slots ps cp added)
+    (setf (class-patch-added-slot-specs cp) added)))
 
 (defun capture-old-world (ps)
   "Record everything PS replaces. The static checks that follow need it."

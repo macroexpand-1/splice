@@ -29,14 +29,15 @@
 
 (defstruct class-patch
   (class-name nil :read-only t)
-  (add-slots nil :read-only t)        ; defclass-style slot specs to add
-  (drop-slots nil :read-only t)       ; slot names dropped by the new shape (retained during canary)
-  (migrate-forward nil :read-only t)  ; (instance old-values-plist) -> populates new slots
+  (add-slots  '() :read-only t)         ; defclass-style slot specs to add
+  (drop-slots '() :read-only t) ; slot names dropped by the new shape (retained during canary)
+  (migrate-forward nil :read-only t) ; (instance old-values-plist) -> populates new slots
   (migrate-backward nil :read-only t) ; (instance new-values-plist) -> synthesizes old slots
-  (lossy-p nil :read-only t)          ; author declares reversal lossy => rollback needs a human
+  (lossy-p nil :read-only t) ; author declares reversal lossy => rollback needs a human
   ;; mutable
-  old-slot-specs  ; captured canonicalized direct-slot specs of the original
-  old-superclass-names)
+  (old-slot-specs '())    ; captured canonicalized direct-slot specs of the original
+  (old-superclass-names '())
+  (added-slot-specs '()))
 
 (defstruct contract
   (name nil :read-only t)
@@ -56,8 +57,8 @@
   (min-effect 0.3d0)
   (stage-limit 40000)
   (stage :none)
-  control-ring                       ; recent control outcomes, for the confound check
-  null-ring                          ; a longer control history the tests' nulls come from
+  control-ring             ; recent control outcomes, for the confound check
+  null-ring                ; a longer control history the tests' nulls come from
   (confound-threshold 0.15)          ; control failure rate above this => FROZEN
   (runtime-contract-interval 200)    ; run contracts every N canary observations
   (pinned-new 0) (pinned-old 0)      ; in-flight task counts, per route
@@ -65,7 +66,9 @@
   (history '())                  ; (state . timestamp) transitions, newest first
   (freeze-reason nil)
   (last-reversal-report :not-rolled-back) ; reversal counts from the last rollback
-  (sealed nil))               ; journal released; rollback no longer offered
+  (sealed nil)
+  (retention-seconds 3600)
+  (seal-timer :none))               ; journal released; rollback no longer offered
 
 (defvar *patch-sets* (make-hash-table :test #'eq #+sbcl :synchronized #+sbcl t)
   "Registry of every patch set this image has seen, terminal states included.")
