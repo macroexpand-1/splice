@@ -59,9 +59,9 @@
         (path (temp-recording-path)))
     (unwind-protect
          (progn
-           (multiple-value-bind (sink close) (d:make-recorder path (test-header))
-             (mapc sink fixtures)
-             (funcall close))
+           (let ((recorder (d:make-recorder path (test-header))))
+             (dolist (fixture fixtures) (d:record-snapshot recorder fixture))
+             (d:close-recorder recorder))
            (multiple-value-bind (status header snapshots) (d:load-recording path :commit nil)
              (declare (ignore header))
              (is (eq :loaded status))
@@ -117,6 +117,27 @@
                         :speed 0 :position position :on-jump (lambda () (incf jumps)))
     (is (= 1 jumps))
     (is (equal '(0 1 2) (reverse seen)))))
+
+(test the-wait-for-the-next-frame-has-four-exits
+  (let ((position (d::make-position)))
+    (is (eq :due (d::wait-for-next-frame 0.05 position (constantly t))))
+    (is (eq :stopped (d::wait-for-next-frame 60 position (constantly nil))))
+    (setf (d::play-position-paused position) t)
+    (is (eq :interrupted (d::wait-for-next-frame 60 position (constantly t))))
+    (setf (d::play-position-paused position) nil
+          (d::play-position-jump position) 0)
+    (is (eq :interrupted (d::wait-for-next-frame 60 position (constantly t))))))
+
+(test a-long-gap-does-not-hold-the-player
+  (let ((d::*player* nil)
+        (sink (lambda (frame) (declare (ignore frame)))))
+    (unwind-protect
+         (progn
+           (is (eq :started (d:start-player (test-header) (frames 0 60000) sink)))
+           (sleep 0.2)
+           (is (eq :paused (d:pause-player t)))
+           (is (< (elapsed-ms (lambda () (is (eq :stopped (d:stop-player))))) 500)))
+      (d:stop-player))))
 
 (test pause-shows-no-frame
   (let ((position (d::make-position)))
@@ -176,14 +197,16 @@
             orders:*live-session* nil)
       (unwind-protect
            (progn
-             (multiple-value-bind (sink close) (d:make-recorder recording (test-header))
-               (with-sampler ((list sink))
+             (let ((recorder (d:make-recorder recording (test-header))))
+               (with-sampler ((list recorder))
                  (orders:run-canary-session :seed 2002 :fault :latent :quiet t))
-               (funcall close))
+               (d:close-recorder recorder))
              (let ((snapshots (nth-value 2 (d:load-recording recording :commit nil))))
                (is (eq :consistent (d:check-recording snapshots path)))
                (is (eq :inconsistent (d:check-recording (with-one-llr-changed snapshots) path)))
                (is (eq :no-points (d:check-recording (without-sprt-points snapshots) path)))
+               (with-demo-log (other-path)
+                 (is (eq :inconsistent (d:check-recording snapshots other-path))))
                (is (eq :broken-log
                        (d:call-with-tampered-copy
                         path (lambda (copy) (d:check-recording snapshots copy)))))))
@@ -192,16 +215,16 @@
 
 (test an-abandoned-recording-still-loads
   (let ((path (temp-recording-path)))
-    (multiple-value-bind (sink close) (d:make-recorder path (test-header))
+    (let ((recorder (d:make-recorder path (test-header))))
       (unwind-protect
            (progn
-             (funcall sink (load-fixture "act-1-paused-stage-0"))
-             (funcall sink (load-fixture "act-1-canary-25"))
+             (d:record-snapshot recorder (load-fixture "act-1-paused-stage-0"))
+             (d:record-snapshot recorder (load-fixture "act-1-canary-25"))
              (multiple-value-bind (status header snapshots) (d:load-recording path :commit nil)
                (declare (ignore header))
                (is (eq :loaded status))
                (is (= 2 (length snapshots)))))
-        (funcall close)
+        (d:close-recorder recorder)
         (uiop:delete-file-if-exists path)))))
 
 (test recorded-points-are-the-walk

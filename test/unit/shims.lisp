@@ -20,6 +20,23 @@
 ;;; ---------------------------------------------------------------------
 ;;; Method shims
 
+(test the-old-route-reaches-the-old-methods-next-method
+  (with-patch-set-names (next-method-old-route)
+    (let ((ps (method-patch-set 'next-method-old-route 'next-probe-answer '(next-probe)))
+          (probe (make-instance 'next-probe)))
+      (splice:register-patch-set ps)
+      (splice::install-method-shims ps)
+      (unwind-protect
+           (is (equal '(:around (:old t :base)) (next-probe-answer probe)))
+        (splice::remove-method-shims ps :world :old))
+      (is (equal '(:around (:old t :base)) (next-probe-answer probe))))))
+
+(test a-non-standard-method-combination-is-vetoed
+  (with-patch-set-names (progn-combination)
+    (let ((veto (register-veto (method-patch-set 'progn-combination 'progn-probe-answer
+                                                 '(shim-probe)))))
+      (is (eq :static-method-combination (splice:patch-vetoed-contract veto))))))
+
 (test removing-method-shims-swaps-the-old-method-back-in-one-step
   (with-patch-set-names (shim-swap)
     (let ((ps (method-patch-set 'shim-swap 'shim-probe-answer '(shim-probe)))

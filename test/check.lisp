@@ -81,6 +81,8 @@ OPERATION, a string such as \"asdf:test-system\", on SYSTEM-NAME"
         (test-check "splice-orders/tests")
         (test-check "splice-orders/demo-probe")
         (test-check "splice-orders/demo-tests")
+        ;; Needs CLOG, which CI installs through a pinned Quicklisp dist.
+        (test-check "splice-orders/demo-clog")
         (script-check "examples/orders/scripts/demo.lisp"))
   "Every check, in the order they run, fast suites first.")
 

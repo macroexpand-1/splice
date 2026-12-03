@@ -20,6 +20,10 @@
   (thread nil)
   (running t))
 
+(defstruct (recorder (:constructor recorder-on (path stream)))
+  (path nil :read-only t)
+  (stream nil :read-only t))
+
 (defvar *player* nil
   "Replay player: its thread, position, and stop flag. NIL before first replay")
 
@@ -27,22 +31,37 @@
 ;;; Recording
 
 (defun make-recorder (path header)
-  "Open PATH and write the HEADER. Returns two values;
-    - A sink that appends snapshots
-    - Function with 0/arity that closes the file"
+  "Open PATH and write the HEADER. Returns the recorder"
   (ensure-directories-exist path)
   (let ((stream (open path :direction :output :if-exists :supersede)))
     (write-snapshot header stream)
-    (values (lambda (snapshot)
-              (write-snapshot snapshot stream)
-              (finish-output stream))
-            (lambda () (close stream)))))
+    (finish-output stream)
+    (recorder-on path stream)))
+
+(defun record-snapshot (recorder snapshot)
+  "Append SNAPSHOT to RECORDER's file and flush it. Returns :recorded"
+  (write-snapshot snapshot (recorder-stream recorder))
+  (finish-output (recorder-stream recorder))
+  :recorded)
+
+(defun close-recorder (recorder)
+  "Close RECORDER's file. Returns :closed"
+  (close (recorder-stream recorder))
+  :closed)
+
+(defmethod take-snapshot ((recorder recorder) snapshot)
+  (record-snapshot recorder snapshot))
 
 (defun recording-path (act seed)
   "Where a new recording of ACT goes. It looks like:
 recordings/act-2-seed-2002-20261028T170211.sexp in placed in the example's tree."
   (asdf:system-relative-pathname
    "splice-orders" (format nil "recordings/act-~d-seed-~d-~a.sexp" act seed (compact-utc-stamp))))
+
+(defun part-path (first-path part)
+  "Where PART of the recording that began at FIRST-PATH goes: act-2-...-part-2.sexp beside it"
+  (make-pathname :name (format nil "~a-part-~d" (pathname-name first-path) part)
+                 :defaults first-path))
 
 (defun compact-utc-stamp ()
   (multiple-value-bind (sec min hour day month year) (decode-universal-time (get-universal-time) 0)
@@ -58,11 +77,14 @@ recordings/act-2-seed-2002-20261028T170211.sexp in placed in the example's tree.
     (error () "unknown")))
 
 ;;; TODO - Rework this. I really hate a lot of this
-(defun recording-header (act settings log-path)
+(defun recording-header (act settings log-path part resumes)
   "First line of recording of ACT run with SETTINGS, written to the audit log at LOG-PATH.
 It's a plist of :seed :fault :threads :pre-existing, plus the log's path and this boot's id
-so a recording can be matched to its log"
+so a recording can be matched to its log. PART counts from 1; RESUMES is the previous
+part's path or NIL"
   (list :recording +recording-version+
+        :part part
+        :resumes (and resumes (namestring resumes))
         :snapshot-version +snapshot-version+
         :splice-commit (splice-commit)
         :started (splice::timestamp-string)
@@ -133,14 +155,45 @@ COMMIT NIL skips the commit check."
                    (getf (aref snapshots index) :elapsed-ms))
                 1000 speed))))
 
-(defun play-step (step snapshots sink speed on-jump)
-  "Carry out one STEP from next-ste, wait while paused or send one frame and sleep until the next"
+(defun play-step (step snapshots sink speed on-jump position running)
+  "Carry out one STEP from next-ste, wait while paused or send one frame and wait for the next"
   (if (eq step :paused)
       (sleep 0.05)
       (destructuring-bind (kind index) step
         (when (eq kind :jump) (funcall on-jump))
         (funcall sink (aref snapshots index) index)
-        (sleep (frame-delay snapshots index speed)))))
+        (wait-for-next-frame (frame-delay snapshots index speed) position running))))
+
+(defun wait-for-next-frame (seconds position running)
+  "Sleep up to SECONDS in slices of at most 50 ms.
+Returns :due when the time is up.
+Returns :stopped when RUNNING turns false.
+Returns :interrupted when POSITION holds a jump or a pause."
+  (let ((deadline (+ (get-internal-real-time)
+                     (round (* seconds internal-time-units-per-second)))))
+    (loop
+      (let ((outcome (wait-outcome deadline position running)))
+        (unless (eq outcome :waiting)
+          (return outcome))
+        (sleep (slice-seconds deadline))))))
+
+(defun wait-outcome (deadline position running)
+  "What ends the wait for DEADLINE now: :stopped, :interrupted, :due or :waiting"
+  (cond ((not (funcall running)) :stopped)
+        ((interrupted-p position) :interrupted)
+        ((>= (get-internal-real-time) deadline) :due)
+        (t :waiting)))
+
+(defun interrupted-p (position)
+  "True when POSITION holds a jump or a pause"
+  (sb-thread:with-mutex ((play-position-lock position))
+    (or (play-position-jump position)
+        (play-position-paused position))))
+
+(defun slice-seconds (deadline)
+  "Seconds to sleep before looking again: what's left until DEADLINE, at most 50 ms"
+  (min 0.05 (max 0 (/ (- deadline (get-internal-real-time))
+                      internal-time-units-per-second))))
 
 (defun replay-recording (snapshots sink &key (speed 1) (position (make-position))
                                           (on-jump (constantly :ignore))
@@ -151,7 +204,7 @@ COMMIT NIL skips the commit check."
     (unless (funcall running) (return :stopped))
     (let ((step (next-step position (length snapshots))))
       (when (eq step :done) (return :finished))
-      (play-step step snapshots sink speed on-jump))))
+      (play-step step snapshots sink speed on-jump position running))))
 
 ;;; ---------------------------------------------------------------------
 ;;; Player

@@ -99,7 +99,7 @@ presenter gate, recording and the act driver. Everything testable without a brow
 
 (defsystem "splice-orders/demo-clog"
   :description "The one file that talks to CLOG"
-  :depends-on ("splice-orders/demo" "clog")
+  :depends-on ("splice-orders/demo" "clog" "sb-bsd-sockets")
   :components ((:module "src/demo"
                 :components ((:file "view"))))
   :in-order-to ((test-op (test-op "splice-orders/demo-clog-tests"))))
