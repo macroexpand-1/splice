@@ -76,6 +76,7 @@ presenter gate, recording and the act driver. Everything testable without a brow
                              (:file "gate")
                              (:file "chain")
                              (:file "record")
+                             (:file "deck")
                              (:file "driver"))))
   :in-order-to ((test-op (test-op "splice-orders/demo-tests"))))
 
@@ -90,6 +91,7 @@ presenter gate, recording and the act driver. Everything testable without a brow
                              (:file "render")
                              (:file "gate")
                              (:file "record")
+                             (:file "deck")
                              (:file "driver"))))
   :perform (test-op (o c)
                     (declare (ignore o c))

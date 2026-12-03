@@ -6,12 +6,13 @@
 (defconstant +recording-version+ 1
   "Changes whenever the recording header changes meaning or shape")
 
-(defstruct (play-position (:constructor make-position (&key hold)))
+(defstruct (play-position (:constructor make-position (&key hold jump until)))
   (lock (sb-thread:make-mutex :name "demo-player-position") :read-only t)
   (hold nil :read-only t)
   ;; mutable
   (index 0)
   (jump nil)
+  (until nil)                           ; the last frame to play before holding, or NIL
   (paused nil))
 
 (defstruct player
@@ -139,9 +140,11 @@ COMMIT NIL skips the commit check."
 
 (defun command-for (position count)
   (let ((jump (play-position-jump position))
-        (index (play-position-index position)))
+        (index (play-position-index position))
+        (until (play-position-until position)))
     (cond (jump (list :jump (max 0 (min jump (1- count)))))
           ((play-position-paused position) :paused)
+          ((and until (> index until)) :paused)
           ((< index count) (list :play index))
           ((play-position-hold position) :paused)
           (t :done))))
@@ -219,12 +222,13 @@ of any it was recorded with. Never recorded."
 (defun player-alive-p ()
   (and *player* (sb-thread:thread-alive-p (player-thread *player*))))
 
-(defun start-player (header snapshots sink &key (reset (constantly :ignored)) (speed 1))
-  "Play SNAPSHOTS into SINK. RESET is called after ever jump.
-Returns :started or :already-running"
+(defun start-player (header snapshots sink &key (reset (constantly :ignored)) (speed 1)
+                                              (start 0) until)
+  "Play SNAPSHOTS into SINK from frame START, holding after frame UNTIL, or at the end
+when UNTIL is NIL. RESET is called after every jump. Returns :started or :already-running"
   (if (player-alive-p)
       :already-running
-      (let ((player (make-player :position (make-position :hold t))))
+      (let ((player (make-player :position (make-position :hold t :jump start :until until))))
         (setf (player-thread player)
               (sb-thread:make-thread (lambda () (run-player player header snapshots sink reset speed))
                                      :name "demo-player"))
@@ -266,6 +270,18 @@ Returns :jumping, :ignored, or :no-player"
              (sb-thread:with-mutex ((play-position-lock position))
                (setf (play-position-jump position) index)))
            :jumping)))
+
+(defun play-span (start until)
+  "Ask the player to show frame START, play on through frame UNTIL, and hold there.
+Returns :jumping or :no-player"
+  (if (player-alive-p)
+      (let ((position (player-position *player*)))
+        (sb-thread:with-mutex ((play-position-lock position))
+          (setf (play-position-jump position) start
+                (play-position-until position) until
+                (play-position-paused position) nil))
+        :jumping)
+      :no-player))
 
 (defun pause-player (paused)
   "Hold when PAUSED is true, play when false.

@@ -6,14 +6,28 @@
   (:export #:start-view #:stop-view #:write-frame
            #:show-chain-check #:show-tamper-check
            #:switch-to-replay #:start-live-act
-           #:restart-live-view))
+           #:restart-live-view
+           #:present #:step-deck))
 
 (in-package #:splice-orders/demo-clog)
+
+(defstruct (deck (:constructor make-deck (beats log-path)))
+  (beats nil :read-only t)
+  (log-path nil :read-only t)
+  ;; mutable
+  (at 0)                                ; the beat on screen
+  (playing nil))                        ; the recording the player has loaded, or NIL
 
 (defvar *connections* '()
   "Open pages as (body . last-snapshot), newest first")
 
 (defvar *connections-lock* (sb-thread:make-mutex :name "demo-connections"))
+
+(defvar *deck* nil
+  "The recorded talk the arrow keys step through, or NIL when presenting live")
+
+(defvar *standing-script* nil
+  "Act 3's last script, drawn again on a page that opens while it shows, or NIL")
 
 ;;; ---------------------------------------------------------------------
 ;;; Page
@@ -26,8 +40,16 @@
 (defun run-registered (body)
   "Run BODY's page with BODY in the registry, and forget it however clog:run exits"
   (register-connection body)
-  (unwind-protect (clog:run body)
+  (unwind-protect (progn (redraw-for body)
+                         (clog:run body))
     (forget-connection body)))
+
+(defun redraw-for (body)
+  "Draw what is standing on the other pages on BODY, a page that just opened: act 3's
+last script, or the deck's held beat. Returns :drawn or :nothing-standing"
+  (cond (*standing-script* (clog:js-execute body *standing-script*) :drawn)
+        ((and *deck* (deck-playing *deck*)) (show-beat-again) :drawn)
+        (t :nothing-standing)))
 
 (defun build-page (body)
   "Lay out BODY and wire its buttons. Runs on the tab's connection thread, before registering"
@@ -37,8 +59,16 @@
   (wire-scrubber body))
 
 (defun wire-buttons (body)
-  (on-click body "next" (lambda () (d:open-gate d:*gate* :next-stage)))
-  (on-click body "release" (lambda () (d:open-gate d:*gate* :release-held))))
+  (on-click body "next" (lambda () (forward-or-open :next-stage)))
+  (on-click body "release" (lambda () (forward-or-open :release-held)))
+  (on-click body "back" (lambda () (step-deck :back)))
+  (on-click body "forward" (lambda () (step-deck :forward))))
+
+(defun forward-or-open (key)
+  "Step the deck forward when presenting a recording, otherwise open the live gate on KEY"
+  (if *deck*
+      (step-deck :forward)
+      (d:open-gate d:*gate* key)))
 
 (defun on-click (body id action)
   "Call ACTION/0 when the element ID in BODY is clicked"
@@ -148,26 +178,109 @@ when that thread did not join and may be still writing"
                        (live-connections))))
 
 (defun show-chain-check (path)
-  "Verify the closed audit log at PATH and draw its strip + reconstruction line.
-Returns the chain-result plist, or what stop-frame-sources said when it didn't stop"
+  "Verify the closed audit log at PATH and draw the verdict, the reconstruction line and
+what the log recorded. Returns the chain-result plist, or what stop-frame-sources said
+when it didn't stop"
   (let ((stopped (stop-frame-sources)))
     (if (eq :stopped stopped)
-        (draw-chain-check "The audit log" (d:chain-result path) (d:reconstruction-text path))
+        (let ((result (d:chain-result path)))
+          (draw-standing (d:chain-check-js "The audit log from both runs" result
+                                           (d:reconstruction-text path) (d:log-story path)))
+          result)
         stopped)))
 
 (defun show-tamper-check (path)
-  "Tamper with a copy of the log at PATH, verify the copy and draw its strip.
+  "Tamper with a copy of the log at PATH, verify the copy and draw the link it breaks.
 Returns the copy's chain-result plist, or what stop-frame-sources said when it didn't stop"
   (let ((stopped (stop-frame-sources)))
     (if (eq :stopped stopped)
-        (draw-chain-check "A copy with one digit changed"
-                          (d:call-with-tampered-copy path #'d:chain-result)
-                          "Reconstruction runs only on the original log")
+        (let ((result (d:call-with-tampered-copy path #'d:chain-result)))
+          (draw-standing (concatenate 'string
+                                      ;; the record stays from the chain check, so draw it too
+                                      (d:chain-check-js "A copy with one digit changed" result
+                                                        "" (d:log-story path))
+                                      (d:tamper-check-js "A copy with one digit changed" result
+                                                         (d:tamper-story path))))
+          result)
         stopped)))
 
-(defun draw-chain-check (label result reconstruction)
-  (send-to-pages (d:chain-check-js label result reconstruction))
-  result)
+(defun draw-standing (script)
+  "Send SCRIPT to every page and keep it for pages that open later. Returns how many took it"
+  (setf *standing-script* script)
+  (send-to-pages script))
+
+;;; ---------------------------------------------------------------------
+;;; Presenting: the arrow keys step through recorded runs, then act 3
+
+(defun present (paths log-path)
+  "Step through the recordings at PATHS, in order, then act 3 on the closed log at LOG-PATH.
+→ plays to the next beat and holds; ← shows the previous beat. Returns :presenting, or
+the status of the first recording that didn't load"
+  (let ((loaded (mapcar #'load-for-deck paths)))
+    (or (find-if #'keywordp loaded)
+        (progn (setf *deck* (make-deck (d:deck-beats loaded) log-path))
+               (carry-out (d:beat-action (deck-beats *deck*) 0 0))
+               :presenting))))
+
+(defun load-for-deck (path)
+  "The recording at PATH as a plist of :header and :snapshots, or the status that refused it"
+  (multiple-value-bind (status header snapshots) (d:load-recording path :commit nil)
+    (if (eq status :loaded)
+        (list :header header :snapshots snapshots)
+        status)))
+
+(defun step-deck (direction)
+  "Move the deck one beat in DIRECTION, :forward or :back. Returns :shown or :no-deck"
+  (if *deck*
+      (let* ((beats (deck-beats *deck*))
+             (from (deck-at *deck*))
+             (to (d:step-index beats from direction)))
+        (setf (deck-at *deck*) to)
+        (carry-out (d:beat-action beats from to))
+        :shown)
+      :no-deck))
+
+(defun show-beat-again ()
+  "Show the deck's current beat from its start, for a page that just opened"
+  (let ((at (deck-at *deck*)))
+    (carry-out (d:beat-action (deck-beats *deck*) at at))))
+
+(defun carry-out (action)
+  "Show ACTION, from beat-action, on every page"
+  (ecase (first action)
+    (:frames (destructuring-bind (recording start until) (rest action)
+               (show-frames recording start until)))
+    (:chain (setf (deck-playing *deck*) nil)
+     (show-chain-check (deck-log-path *deck*)))
+    (:tamper (setf (deck-playing *deck*) nil)
+     (show-tamper-check (deck-log-path *deck*)))))
+
+(defun show-frames (recording start until)
+  "Play RECORDING from frame START through UNTIL and hold, reusing the player when it
+already has RECORDING. Returns :jumping, :started, or what stopped a frame source"
+  (setf *standing-script* nil)
+  (if (and (eq recording (deck-playing *deck*))
+           (eq :jumping (d:play-span start until)))
+      :jumping
+      (start-deck-player recording start until)))
+
+(defun start-deck-player (recording start until)
+  (let ((stopped (stop-frame-sources)))
+    (if (eq :stopped stopped)
+        (progn (forget-snapshots)
+               (setf (deck-playing *deck*) recording)
+               (d:start-player (getf recording :header) (getf recording :snapshots)
+                               #'write-deck-frame
+                               :reset #'forget-snapshots :start start :until until))
+        stopped)))
+
+(defun write-deck-frame (snapshot)
+  "Draw SNAPSHOT, a replayed frame, without the replay row: on stage it is the talk"
+  (write-frame (without-replay snapshot)))
+
+(defun without-replay (snapshot)
+  (loop for (key value) on snapshot by #'cddr
+        unless (eq key :replay) append (list key value)))
 
 ;;; ---------------------------------------------------------------------
 ;;; Replay
@@ -196,7 +309,9 @@ Returns :same-commit or :other-commit"
   "Stop every live frame source, then play SNAPSHOTS into the page."
   (let ((stopped (stop-frame-sources)))
     (if (eq :stopped stopped)
-        (progn (forget-snapshots)
+        (progn (setf *deck* nil
+                     *standing-script* nil)
+               (forget-snapshots)
                (d:start-player header snapshots #'write-frame :reset #'forget-snapshots))
         stopped)))
 
@@ -209,8 +324,10 @@ Returns :same-commit or :other-commit"
                         (d:jump-player (parse-integer (or (clog:value element) "") :junk-allowed t)))))
 
 (defun start-live-act (act)
-  "Start ACCT with the page as a sink. Returns recording path, :session-running
-or :player-stuck / :sampler-stuck"
+  "Start ACT with the page as a sink, leaving any deck. Returns recording path,
+:session-running or :player-stuck / :sampler-stuck"
+  (setf *deck* nil
+        *standing-script* nil)
   (d:start-act act (list #'write-frame)))
 
 (defun restart-live-view ()
