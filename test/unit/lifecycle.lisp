@@ -40,17 +40,6 @@
 ;;; Which operator requests each state allows, on bare sets: none of these
 ;;; reach a transition, so nothing needs installing
 
-(defun bare-set (state &rest initargs)
-  (apply #'splice::make-patch-set :name 'bare :state state initargs))
-
-(defun outcome-of (thunk)
-  "THUNK's value, or :REFUSED when it signals ILLEGAL-TRANSITION."
-  (handler-case (funcall thunk)
-    (splice:illegal-transition () :refused)))
-
-(defun state-trail (ps)
-  (mapcar #'car (splice:patch-set-lifecycle-history ps)))
-
 (test operator-requests-on-each-state
   (flet ((check (request states expected)
            (dolist (state states)
@@ -77,15 +66,6 @@
 ;;; A stage with no control traffic can never score latency, so only the
 ;;; limit ends it.
 
-(defun starved-stage-set (limit)
-  "A :CANARY-100 set with an empty control ring and stage limit LIMIT."
-  (let ((ps (bare-set :canary-100 :ramp '(100) :current-fraction 100 :stage-index 0
-                      :stage-limit limit :runtime-contract-interval 0
-                      :control-ring (splice::make-control-ring)
-                      :null-ring (splice::make-control-ring))))
-    (setf (splice::patch-set-stage ps) (splice::fresh-stage ps 100))
-    ps))
-
 (test a-starved-stage-freezes-at-its-limit
   (let ((ps (starved-stage-set 3)))
     (is (eq :continue (splice::report-outcome ps :new nil 1.0)))
@@ -100,6 +80,14 @@
     (splice::report-outcome ps :new nil 1.0)
     (splice::with-set-lock (ps) (splice::enter-stage ps 0))
     (is (= 0 (splice::canary-stage-observations (splice::patch-set-stage ps))))))
+
+(test entering-a-stage-keeps-the-session-error-log-odds
+  (let* ((ps (observe-new-errors (starved-stage-set 10) 3))
+         (before (splice::with-set-lock (ps) (splice::session-error-log-odds ps))))
+    (splice::with-set-lock (ps) (splice::enter-stage ps 0))
+    (is (/= 0d0 before))
+    (is (= 0d0 (splice::stage-error-log-odds (splice::patch-set-stage ps))))
+    (is (= before (splice::with-set-lock (ps) (splice::session-error-log-odds ps))))))
 
 (test only-a-stage-with-a-control-arm-tests-latency
   (let ((ps (starved-stage-set 10)))
@@ -182,34 +170,3 @@
     (setf (gethash 'report-probe splice::*patch-sets*)
           (splice::make-patch-set :name 'report-probe))
     (is (eq :not-rolled-back (splice:reverse-migration-report 'report-probe)))))
-
-;;; ---------------------------------------------------------------------
-;;; Reconstruction against the live image
-
-(test an-unknown-function-impl-is-an-error
-  (signals error (splice::impl-function (splice::make-fn-patch) '(:bogus s))))
-
-(test an-unpatched-name-has-no-registry-object
-  (is (equal '(no-such-fn :no-registry-object (:original no-such-set))
-             (splice::function-mismatch 'no-such-fn '(:original no-such-set))))
-  (is (equal '(no-such-class :no-registry-object (:union no-such-set))
-             (splice::class-mismatch 'no-such-class '(:union no-such-set)))))
-
-(test lookups-search-only-the-set-the-impl-names
-  (with-patch-set-names (owner-a owner-b)
-    (flet ((register (set-name)
-             (let ((ps (splice::make-patch-set
-                        :name set-name
-                        :fn-patches (list (splice::make-fn-patch :name 'shared-fn))
-                        :class-patches (list (splice::make-class-patch
-                                              :class-name 'shared-class)))))
-               (setf (gethash set-name splice::*patch-sets*) ps))))
-      (let ((a (register 'owner-a))
-            (b (register 'owner-b)))
-        (is (eq (first (splice::patch-set-fn-patches b))
-                (splice::find-fn-patch 'shared-fn '(:new owner-b))))
-        (is (eq (first (splice::patch-set-fn-patches a))
-                (splice::find-fn-patch 'shared-fn '(:original owner-a))))
-        (is (eq (first (splice::patch-set-class-patches b))
-                (splice::find-class-patch 'shared-class '(:new owner-b))))
-        (is (eq :unpatched (splice::find-fn-patch 'shared-fn '(:new owner-c))))))))

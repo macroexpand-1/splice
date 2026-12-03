@@ -24,8 +24,8 @@ Journal internals, audit entries, and freeze reasons are in [Details](#details).
 | `:lossy` | Yes | True when the reversal can lose data |
 
 Write the slot lists without a quote; the macro quotes them.
-An added slot may use `:initform`, `:initarg`, `:reader`, `:writer`, `:accessor`, and `:type`.
-Any other slot option signals an error at `install`.
+An added slot may use `:initform`, `:initarg`, `:reader`, `:writer`, `:accessor`, `:type`, `:allocation`, and `:documentation`.
+Any other slot option vetoes the set at registration, with the veto kind `:bad-slot-spec`.
 
 Both migration functions may be omitted; then that step only changes the shape.
 The forward function is called as `(f instance old-values)`, and `old-values` holds the bound direct slots of the old shape.
@@ -101,22 +101,20 @@ Then splice touches every instance it tracked, so each one reverses now rather t
 
 | Instance | Reversal | Report Key |
 | --- | --- | --- |
-| Migrated forward | Saved slot values restored | `:journal-exact` |
+| Migrated forward | The old slots the forward function changed are undone | `:journal-exact` |
 | Created by new code during the canary | Backward function runs | `:synthesized` |
 | Created by old code during the canary | Added slots dropped, nothing more | `:old-born-unchanged` |
+| Never touched during the canary | Added slots dropped, nothing more | `:untouched` |
+| Any of the above, when the reversal signaled | Nothing more; the error is kept | `:failed` |
 
-A restored slot gets the value it held at first touch.
-Any write to that slot during the canary, from either route, is overwritten.
+At forward migration, splice records each old slot just before and just after the forward function ran.
+On rollback, an old slot goes back to its before value only while it still holds the after value.
+A slot the forward function never changed is left alone.
+A slot something wrote during the canary, from either route, keeps that write.
 An error in the backward function freezes the set for an operator.
 
 `reverse-migration-report` returns the counts from the set's last completed rollback.
-After the orders demo's faulty session, it returns:
-
-```lisp
-(splice:reverse-migration-report 'currency-migration)
-;; => ((:JOURNAL-EXACT 28 :SYNTHESIZED 32 :OLD-BORN-UNCHANGED 415))
-```
-
+Each class clause's counts have the keys `:journal-exact`, `:synthesized`, `:old-born-unchanged`, `:untouched`, and `:failed`, plus `:slots-undone`, the number of old slots put back.
 The list holds one property list per class clause, in declaration order.
 Before any rollback completes, it returns `:not-rolled-back`.
 
@@ -137,6 +135,8 @@ Operator commands are covered in [The Lifecycle](lifecycle.md).
 
 Promotion applies the final shape: the old direct slots, minus the dropped ones, plus the added ones.
 Every migrated or canary-created instance takes the final shape now.
+An instance no code touched during the canary migrates forward on its first slot access after promotion, with its old slot values read from before the redefinition.
+An error in the forward function then signals `migration-failure` to the code that touched it; the set stays promoted.
 A promoted set cannot be rolled back; `roll-back` signals `illegal-transition`.
 
 Splice keeps the saved slot values after promotion, and they hold strong references.
@@ -145,19 +145,19 @@ Every instance they cover stays reachable until rollback or `seal-patch` release
 | Function | Returns |
 | --- | --- |
 | `(seal-patch name &key operator)` | `:sealed` or `:no-change` |
-| `(migration-journal-count &optional class-name)` | Count of journal entries |
+| `(migration-journal-count &optional set-name)` | Count of journal entries |
 
 `seal-patch` returns `:no-change` when the set is already sealed, and refuses unless the set is `:promoted`.
-`migration-journal-count` counts entries for `class-name`, or for every class when it is omitted.
+`migration-journal-count` counts the entries `set-name` holds, or every set's when it is omitted.
 
 ## Limits
 
 - Migration is keyed on the instance's exact class.
-  Subclass instances inherit the combined shape, but are never migrated, journaled, or reversed.
-  Registration does not refuse a class that has subclasses.
+  So registration vetoes a class clause whose class has direct subclasses, with the veto kind `:has-subclasses`.
+  A subclass defined after registration is not caught: its instances inherit the combined shape, but are never migrated, journaled, or reversed.
 - Only direct slots and direct superclasses are captured and restored.
   Inherited slots are neither journaled nor restored.
-- The overlap check covers functions only, so two unfinished sets may both name the same class.
+- Two unfinished sets may not name the same class: the second is vetoed at registration with `:static-overlap`, as for a shared function.
 
 Other limits of splice as a whole are in [Limitations](limitations.md).
 
@@ -166,23 +166,25 @@ Other limits of splice as a whole are in [Limitations](limitations.md).
 ### Install
 
 The class is redefined at `install`, before contracts run.
-An added slot whose name matches an existing slot is ignored.
+An added slot whose name matches an existing slot vetoes the set at registration (`:slot-conflict`), unless the clause also drops that slot.
 
 ### The Migration Journal
 
-The saved slot values live in the migration journal, keyed by the instance.
+Each set keeps one ledger per class clause.
+The ledger holds the migration journal and the births, both keyed by the instance.
 Each forward migration runs in this order:
 
-1. The bound old direct slots are copied into the migration journal, keyed by the instance.
-2. `:migrate-forward` runs with those values.
-3. An `:instance-migration` entry is written to [The Audit Log](audit-log.md).
+1. The state of each old direct slot (bound with its value, or unbound) is read.
+2. `:migrate-forward` runs with the bound values.
+3. The old slots' states from before and after step 2 go into the journal.
+4. An `:instance-migration` entry is written to [The Audit Log](audit-log.md).
 
 Splice records which route created each instance made during the canary.
 `:new` marks it canary-born; `:old`, or no task, marks it old-born.
 
-On rollback, once every tracked instance has reversed, the class's journal entries are released.
-On promotion, splice touches every instance in the journal or the canary population.
-The population is released; the journal is kept.
+On rollback, once every instance in the ledger has reversed, the ledger is closed and its entries released.
+On promotion, splice touches every instance in the journal or the births.
+The births are released; the journal is kept.
 `seal-patch` releases the kept journal entries and audits the release.
 
 ### Failure Bookkeeping

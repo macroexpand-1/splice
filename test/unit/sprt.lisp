@@ -5,18 +5,6 @@
 (def-suite sprt :in splice-tests)
 (in-suite sprt)
 
-(defun close-to (a b &optional (tolerance 1d-9))
-  (< (abs (- a b)) tolerance))
-
-(defun observe-until-decided (mixture-test route event-p limit)
-  "Feed MIXTURE-TEST the same observation until it rejects or LIMIT
-observations go by. Returns the verdict."
-  (loop repeat limit
-        for verdict = (splice:mixture-observe mixture-test route event-p)
-        when (eq verdict :reject)
-          return verdict
-        finally (return :continue)))
-
 ;;; ---------------------------------------------------------------------
 ;;; The mixture
 
@@ -124,11 +112,6 @@ observations go by. Returns the verdict."
 
 ;;; ---------------------------------------------------------------------
 ;;; Control ring
-
-(defun ring-with (outcomes &key (size 500) (latency 1))
-  (let ((ring (splice::make-control-ring :size size)))
-    (dolist (failure-p outcomes ring)
-      (splice::control-record ring failure-p latency))))
 
 (test failure-rate-needs-enough-samples
   (is (eq :too-few-samples (splice::control-failure-rate (ring-with (make-list 29)))))

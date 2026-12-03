@@ -1,11 +1,10 @@
-;;;; audit.lisp: log entries, the hash chain, and the reconstruction fold.
+;;;; audit.lisp: log entries, the hash chain, repair and resume, and the
+;;;; checkpoint. The reconstruction fold is tested in reconstruct.lisp.
 
 (in-package #:splice-tests)
 
 (def-suite audit :in splice-tests)
 (in-suite audit)
-
-(defstruct opaque-thing x)
 
 ;;; ---------------------------------------------------------------------
 ;;; Making values loggable
@@ -77,23 +76,6 @@
 
 ;;; ---------------------------------------------------------------------
 ;;; The chain
-
-(defun write-lines (path lines)
-  (with-open-file (out path :direction :output :if-exists :supersede)
-    (dolist (line lines) (write-line line out))))
-
-(defun with-tampered-copy (path edit fn)
-  "Call FN on a copy of the log at PATH whose lines went through EDIT."
-  (let ((copy (temp-log-path)))
-    (unwind-protect
-         (progn (write-lines copy (funcall edit (log-lines path)))
-                (funcall fn copy))
-      (uiop:delete-file-if-exists copy))))
-
-(defun three-entry-log ()
-  (splice:audit :probe :n 1)
-  (splice:audit :probe :n 2)
-  (splice:audit :probe :n 3))
 
 (test an-untouched-chain-verifies
   (with-audit-log (path)
@@ -181,12 +163,6 @@
       (let ((splice:*audit-log* log))
         (is (eq :unlogged (splice:audit :probe :n 1)))))))
 
-(defun audit-until-closed (log)
-  "Write 2000 entries to LOG from this thread. Count lands or (:ERROR text)"
-  (let ((splice:*audit-log* log))
-    (handler-case (loop repeat 2000 count (integerp (splice:audit :probe :n 1)))
-      (error (e) (list :error (princ-to-string e))))))
-
 (test closing-under-writers-loses-no-line-and-signals-nothing
   (with-temp-log-path (path)
     (let* ((log (splice:open-audit-log path))
@@ -201,147 +177,7 @@
         (is-true (splice:verify-audit-chain path))))))
 
 ;;; ---------------------------------------------------------------------
-;;; Reconstruction: the pure fold
-
-(defun fold (&rest entries)
-  (reduce #'splice::apply-audit-entry entries
-          :initial-value (splice::empty-reconstruction)))
-
-(defun registered (set-name &key functions classes)
-  (list :event :patch-registered :patch-set set-name
-        :functions (mapcar (lambda (f) (list :name f)) functions)
-        :classes classes))
-
-(defun event (kind set-name &rest fields)
-  (list* :event kind :patch-set set-name fields))
-
-(defun impl-of (state fname) (cdr (assoc fname (getf state :functions))))
-(defun shape-of (state cname) (cdr (assoc cname (getf state :classes))))
-(defun state-of (state set-name) (cdr (assoc set-name (getf state :sets))))
-
-(test replace-entry-moves-the-name-to-the-front-once
-  (is (equal '((b . 2) (a . 1) (c . 3))
-             (splice::replace-entry '((a . 1) (b . 0) (c . 3)) 'b 2))))
-
-(test folding-never-mutates-the-prior-state
-  (let* ((before (fold (registered 's :functions '(f) :classes '(c))))
-         (snapshot (copy-tree before)))
-    (splice::apply-audit-entry before (event :install 's))
-    (splice::apply-audit-entry before (event :promotion 's))
-    (is (equal snapshot before))))
-
-(test registration-records-the-set
-  (let ((state (fold (registered 's :functions '(f)))))
-    (is (eq :registered (state-of state 's)))
-    ;; registration alone changes no code
-    (is (null (impl-of state 'f)))))
-
-(test install-shims-functions-and-unions-classes
-  (let ((state (fold (registered 's :functions '(f g) :classes '(c))
-                     (event :install 's))))
-    (is (eq :staged (state-of state 's)))
-    (is (equal '(:shimmed s) (impl-of state 'f)))
-    (is (equal '(:shimmed s) (impl-of state 'g)))
-    (is (equal '(:union s) (shape-of state 'c)))))
-
-(test a-canary-transition-moves-only-the-set
-  (let ((state (fold (registered 's :functions '(f))
-                     (event :install 's)
-                     (event :canary-transition 's :to :canary-25))))
-    (is (eq :canary-25 (state-of state 's)))
-    (is (equal '(:shimmed s) (impl-of state 'f)))))
-
-(test promotion-points-at-the-new-code
-  (let ((state (fold (registered 's :functions '(f) :classes '(c))
-                     (event :install 's)
-                     (event :promotion 's))))
-    (is (eq :promoted (state-of state 's)))
-    (is (equal '(:new s) (impl-of state 'f)))
-    (is (equal '(:new s) (shape-of state 'c)))))
-
-(test rollback-restores-the-originals
-  (let ((state (fold (registered 's :functions '(f) :classes '(c))
-                     (event :install 's)
-                     (event :rollback-complete 's))))
-    (is (eq :rolled-back (state-of state 's)))
-    (is (equal '(:original s) (impl-of state 'f)))
-    (is (equal '(:original s) (shape-of state 'c)))))
-
-(test only-a-veto-verdict-vetoes
-  (is (eq :vetoed (state-of (fold (registered 's)
-                                  (event :contract-result 's :verdict :veto))
-                            's)))
-  (dolist (verdict '(:pass :fail))
-    (is (eq :registered (state-of (fold (registered 's)
-                                        (event :contract-result 's :verdict verdict))
-                                  's)))))
-
-(test freeze
-  (is (eq :frozen (state-of (fold (registered 's) (event :install 's)
-                                  (event :freeze 's))
-                            's))))
-
-(test other-events-leave-the-state-alone
-  (let ((state (fold (registered 's :functions '(f)))))
-    (is (eq state (splice::apply-audit-entry state (event :task-sample 's))))
-    (is (eq state (splice::apply-audit-entry state (event :canary-anomaly 's))))))
-
-(test the-latest-set-to-touch-a-function-wins
-  (let ((state (fold (registered 'a :functions '(f))
-                     (event :install 'a)
-                     (event :rollback-complete 'a)
-                     (registered 'b :functions '(f))
-                     (event :install 'b)
-                     (event :promotion 'b))))
-    (is (equal '(:new b) (impl-of state 'f)))
-    (is (eq :rolled-back (state-of state 'a)))
-    (is (eq :promoted (state-of state 'b)))))
-
-;;; ---------------------------------------------------------------------
-;;; Reconstruction from a file
-
-(test reconstruct-state-folds-a-written-log
-  (with-audit-log (path)
-    (splice:audit :patch-registered :patch-set 'rs :functions '((:name f)) :classes '(c))
-    (splice:audit :install :patch-set 'rs)
-    (splice:audit :promotion :patch-set 'rs)
-    (let ((state (splice:reconstruct-state path)))
-      (is (eq :promoted (state-of state 'rs)))
-      (is (equal '(:new rs) (impl-of state 'f)))
-      (is (equal '(:new rs) (shape-of state 'c))))))
-
-(test reconstruct-state-refuses-a-broken-chain
-  (with-audit-log (path)
-    (three-entry-log)
-    (with-tampered-copy path (lambda (lines) (list (first lines) (third lines)))
-      (lambda (copy)
-        (signals error (splice:reconstruct-state copy))))))
-
-;;; ---------------------------------------------------------------------
 ;;; Torn tails
-
-(defun write-probe-log (path count)
-  "A closed log at PATH holding COUNT :PROBE entries"
-  (splice:open-audit-log path)
-  (dotimes (i count) (splice:audit :probe :n i))
-  (splice:close-audit-log))
-
-(defun append-octets (path octets)
-  "Append OCTETS to the file at PATH, since a crash mid-write would leave them"
-  (with-open-file (out path :direction :output :if-exists :append
-                            :if-does-not-exist :create
-                            :element-type '(unsigned-byte 8))
-    (write-sequence(coerce octets '(vector (unsigned-byte 8))) out)))
-
-(defun torn-line-octets ()
-  "Start of an entry cut inside a two-octet character."
-  (concatenate '(vector (unsigned-byte 8))
-               (sb-ext:string-to-octets "(:SEQ 3 :TS \"caf" :external-format :utf-8)
-               (subseq (sb-ext:string-to-octets "é" :external-format :utf-8) 0 1)))
-
-(defun octet-length (path)
-  (with-open-file (in path :element-type '(unsigned-byte 8))
-    (file-length in)))
 
 (test a-torn-last-line-is-reported-not-signaled
   (with-temp-log-path (path)
@@ -423,11 +259,6 @@
 
 ;;; ---------------------------------------------------------------------
 ;;; Durability and the checkpoint
-
-(defun first-line-octets (path)
-  "How many octets the first line of the log at PATH takes (includes newlines)"
-  (1+ (length (sb-ext:string-to-octets (first (log-lines path))
-                                       :external-format :utf-8))))
 
 (test every-entry-leaves-a-checkpoint-at-the-tail
   (with-temp-log-path (path)
@@ -533,30 +364,12 @@
                 (file-length in))))
     (is (eq :anchored (splice::check-anchor path)))))
 
-(defun verify-while-writing (log path)
-  "Verify the log at PATH 50 ties while four threads write to LOG"
-  (let ((threads (loop repeat 4
-                       collect (sb-thread:make-thread
-                                (lambda ()
-                                  (let ((splice:*audit-log* log))
-                                    (loop repeat 200 do (splice:audit :probe :n 1))))))))
-    (prog1 (loop repeat 50 collect (nth-value 3 (splice:verify-audit-chain path)))
-      (mapc #'sb-thread:join-thread threads))))
-
 (test a-log-verifies-while-it-is-written
   (with-temp-log-path (path)
     (let* ((log (splice:open-audit-log path))
            (reasons (verify-while-writing log path)))
       (is (every (lambda (reason) (eq :intact reason)) reasons)
           "~s" (remove-duplicates reasons)))))
-
-(defun append-to-file (path string)
-  (with-open-file (out path :direction :output :if-exists :append)
-    (write-string string out)))
-
-(defun overwrite-file-start (path string)
-  (with-open-file (out path :direction :output :if-exists :overwrite)
-    (write-string string out)))
 
 (test the-open-log-reads-only-what-it-has-synced
   "A line half appended and a checkpoint half overwritten, as a writer on

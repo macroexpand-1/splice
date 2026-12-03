@@ -84,8 +84,8 @@ See [Limitations](limitations.md) for the rest of what splice does not do.
 
 ### Source Files
 
-The code lives in `src/audit.lisp`.
-`verify-reconstruction` is in `src/lifecycle.lisp`, and the hash is in `src/sha256.lisp`.
+The log itself lives in `src/audit.lisp`.
+`reconstruct-state` and `verify-reconstruction` are in `src/reconstruct.lisp`, and the hash is in `src/sha256.lisp`.
 
 ### Functions
 

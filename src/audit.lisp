@@ -1,7 +1,6 @@
 ;;;; audit.lisp: append-only, hash-chained provenance log.
 ;;;; One plist per line, each carrying the SHA-256 of the previous line.
-;;;; RECONSTRUCT-STATE rebuilds expected code state from the log alone;
-;;;; VERIFY-RECONSTRUCTION (lifecycle.lisp) compares it to the live image.
+;;;; Rebuilding the expected code state from the log is in reconstruct.lisp.
 
 (in-package #:splice)
 
@@ -31,6 +30,9 @@
 
 (defconstant +unix-epoch-universal-time+ 2208988800
   "Universal epoch time (1970-01-01T00:00:00Z)")
+
+;;; ---------------------------------------------------------------------
+;;; Truncating and syncing files
 
 (defun truncate-file (path length)
   "Cut the file at PATH to LENGTH octets. Returns LENGTH"
@@ -225,7 +227,7 @@ once a write to the log has failed"
         :unlogged)))
 
 ;;; ---------------------------------------------------------------------
-;;; Offline: chain verification
+;;; Chain verification
 ;;; A reader of the log this process has open reads only through its last
 ;;; synced entry and checks it against the head in memory. Writers on other
 ;;; threads append past that point and overwrite the checkpoint while the
@@ -311,14 +313,22 @@ large logs never sit in memory."
 REASON is MAP-AUDIT-ENTRIES or CHECK-ANCHOR's (when chain holds, checkpoint doesn't).
 The open *AUDIT-LOG* is checked against its head in memory, which its
 checkpoint mirrors, rather than against the checkpoint file"
+  (map-verified-entries path nil))
+
+(defun map-verified-entries (path fn)
+  "Call FN on each entry of the log at PATH while verifying its chain and
+anchor, as VERIFY-AUDIT-CHAIN does, and return what it returns. The open
+*AUDIT-LOG*'s head is taken once, so FN sees exactly the entries verified
+and a writer appending meanwhile never shows up in either. A caller uses
+what FN gathered only when the first value is true"
   (let ((head (live-head path)))
     (if (eq head :not-live)
-        (verify-chain-and-checkpoint path)
-        (verify-chain-to-head path head))))
+        (verify-chain-and-checkpoint path fn)
+        (verify-chain-to-head path head fn))))
 
-(defun verify-chain-and-checkpoint (path)
-  "VERIFY-AUDIT-CHAIN for a log no one in this process is writing"
-  (multiple-value-bind (ok count break-seq reason) (map-audit-entries path nil :end :eof)
+(defun verify-chain-and-checkpoint (path fn)
+  "MAP-VERIFIED-ENTRIES for a log no one in this process is writing"
+  (multiple-value-bind (ok count break-seq reason) (map-audit-entries path fn :end :eof)
     (if (not ok)
         (values nil count break-seq reason)
         (let ((anchor (check-anchor path)))
@@ -326,11 +336,11 @@ checkpoint mirrors, rather than against the checkpoint file"
               (values t count nil :intact)
               (values nil count nil anchor))))))
 
-(defun verify-chain-to-head (path log-head)
-  "VERIFY-AUDIT-CHAIN for the open log, read through LOG-HEAD's octets. The
+(defun verify-chain-to-head (path log-head fn)
+  "MAP-VERIFIED-ENTRIES for the open log, read through LOG-HEAD's octets. The
 last entry read must be LOG-HEAD's, otherwise the log is :TRUNCATED"
   (multiple-value-bind (ok count break-seq reason last-hash)
-      (map-audit-entries path nil :end (log-head-octets log-head))
+      (map-audit-entries path fn :end (log-head-octets log-head))
     (cond ((not ok) (values nil count break-seq reason))
           ((and (= count (log-head-seq log-head))
                 (equal last-hash (log-head-hash log-head)))
@@ -430,6 +440,11 @@ vouches for. Refuses a chain that doesn't verify. Returns anchored seq"
   (multiple-value-bind (seq hash) (chain-tail path)
     (close (open-checkpoint path seq hash))
     seq))
+
+;;; ---------------------------------------------------------------------
+;;; Repair and resume
+;;; At startup a torn last line is cut or terminated, a broken chain is
+;;; refused, and the log reopens for append with a :BOOT entry.
 
 (defun last-newline-end (path)
   "Octet offset past the last newline in the file at PATH or 0"
@@ -537,107 +552,3 @@ Torn last line is cut first and cut audited"
       (apply #'audit :torn-tail repair))
     (apply #'audit :boot (boot-fields))
     *audit-log*))
-
-;;; ---------------------------------------------------------------------
-;;; Offline: state reconstruction
-;;; Reconstruction state is a plist of four alists, each newest first:
-;;; :functions (name . impl), :classes (name . shape), :sets (name . state),
-;;; and :members (set-name . (:functions fs :classes cs)) from registration.
-;;; An impl or shape is (kind set-name), naming the set whose code it is, so
-;;; a lookup can never land in a different set that patched the same name.
-;;; Every function below returns a new state and leaves its argument alone.
-
-(defun empty-reconstruction ()
-  (list :functions '() :classes '() :sets '() :members '()))
-
-(defun replace-entry (alist name value)
-  "ALIST with NAME's entry replaced by (NAME . VALUE) at the front."
-  (acons name value (remove name alist :key #'car)))
-
-(defun update-field (state key fn)
-  "STATE with KEY's value replaced by FN applied to it."
-  (let ((copy (copy-list state)))
-    (setf (getf copy key) (funcall fn (getf state key)))
-    copy))
-
-(defun update-set-state (state set-name set-state)
-  "STATE with patch set SET-NAME moved to SET-STATE."
-  (update-field state :sets
-                (lambda (sets) (replace-entry sets set-name set-state))))
-
-(defun register-members (state set-name functions classes)
-  "STATE with SET-NAME's registered FUNCTIONS and CLASSES recorded."
-  (update-field state :members
-                (lambda (members)
-                  (acons set-name (list :functions functions :classes classes)
-                         members))))
-
-(defun patch-set-members (state set-name)
-  (cdr (assoc set-name (getf state :members))))
-
-(defun retarget-set (state set-name set-state impl-kind shape-kind)
-  "STATE with SET-NAME moved to SET-STATE, each of its functions pointing at
-(IMPL-KIND SET-NAME) and each of its classes at (SHAPE-KIND SET-NAME)."
-  (let ((members (patch-set-members state set-name))
-        (impl (list impl-kind set-name))
-        (shape (list shape-kind set-name)))
-    (update-field
-     (update-field (update-set-state state set-name set-state)
-                   :functions
-                   (lambda (functions)
-                     (reduce (lambda (acc f) (replace-entry acc (getf f :name) impl))
-                             (getf members :functions)
-                             :initial-value functions)))
-     :classes
-     (lambda (classes)
-       (reduce (lambda (acc c) (replace-entry acc c shape))
-               (getf members :classes)
-               :initial-value classes)))))
-
-(defun apply-audit-entry (state entry)
-  "STATE after folding in one audit log ENTRY. Events that do not move code
-state return STATE unchanged."
-  (let ((set-name (getf entry :patch-set)))
-    (case (getf entry :event)
-      (:patch-registered
-       (update-set-state (register-members state set-name
-                                           (getf entry :functions)
-                                           (getf entry :classes))
-                         set-name :registered))
-      (:contract-result
-       (if (eq (getf entry :verdict) :veto)
-           (update-set-state state set-name :vetoed)
-           state))
-      (:install
-       (retarget-set state set-name :staged :shimmed :union))
-      (:canary-transition
-       (update-set-state state set-name (getf entry :to)))
-      (:promotion
-       (retarget-set state set-name :promoted :new :new))
-      (:rollback-complete
-       (retarget-set state set-name :rolled-back :original :original))
-      (:freeze
-       (update-set-state state set-name :frozen))
-      (t state))))
-
-(defun reconstruct-state (path)
-  "Fold over the audit log to derive the image's expected code state.
-Returns a plist: (:functions alist(name . impl) :classes alist(name . shape)
-:sets alist(name . final-state)) where IMPL is (:original set-name),
-(:shimmed set-name) or (:new set-name), and SHAPE is (:original set-name),
-(:union set-name) or (:new set-name)."
-  (let ((state (empty-reconstruction)))
-    ;; MAP-AUDIT-ENTRIES streams for effect, so the fold threads STATE here
-    (multiple-value-bind (ok count break-seq)
-        (map-audit-entries path (lambda (entry)
-                                  (setf state (apply-audit-entry state entry))))
-      (declare (ignore count))
-      (unless ok
-        (error "audit chain broken at seq ~a; refusing to reconstruct"
-               break-seq))
-      (let ((anchor (check-anchor path)))
-        (unless (eq anchor :anchored)
-          (error "audit log ~a is ~(~a~); refusing to reconstruct" path anchor))))
-    (list :functions (getf state :functions)
-          :classes (getf state :classes)
-          :sets (getf state :sets))))

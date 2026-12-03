@@ -57,9 +57,6 @@
 ;;; ---------------------------------------------------------------------
 ;;; Pinning
 
-(defun set-in (state &key (fraction 0) (name 'pin-probe))
-  (splice::make-patch-set :name name :state state :current-fraction fraction))
-
 (test pin-follows-the-draw-in-a-canary-stage
   (let ((ps (set-in :canary-25 :fraction 25)))
     (loop for task from 1 to 200

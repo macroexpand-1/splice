@@ -1,95 +1,14 @@
-;;;; migration.lisp: slot specs and class shapes, the pure end of class
-;;;; migration.
+;;;; migration.lisp: instance slot states, and class migration driven one
+;;;; phase at a time on one thread. Fixtures, MIGRANT among them, are in
+;;;; fixtures.lisp.
 
 (in-package #:splice-tests)
 
 (def-suite migration :in splice-tests)
 (in-suite migration)
 
-(defparameter *migrant-slots*
-  '((dollars :initarg :dollars)
-    (status :initarg :status :initform :new)
-    (note))
-  "MIGRANT's original direct slots. Every migration test starts from them.")
-
-(defclass shape-base () ())
-(defclass shape-probe (shape-base)
-  ((p :initarg :p :reader p-of)
-   (q :initform 5 :accessor q-of)
-   (r)))
-
-(defclass shared-probe ()
-  ((tally :allocation :class :initform 0)
-   (label :documentation "A label.")))
-
-(defun names-of (specs)
-  (mapcar (lambda (spec) (getf spec :name)) specs))
-
-(defun spec-named (name specs)
-  (find name specs :key (lambda (spec) (getf spec :name))))
-
 ;;; ---------------------------------------------------------------------
-;;; Slot specs
-
-(test a-bare-symbol-is-a-slot-with-defaults
-  (is (equal '(:name x :initform nil :initfunction nil :initargs () :readers ()
-               :writers () :type t :allocation :instance :documentation nil)
-             (splice::canonicalize-slot-spec 'x))))
-
-(test every-option-lands-in-the-canonical-plist
-  (let ((spec (splice::canonicalize-slot-spec
-               '(x :initform (+ 1 2) :initarg :x :initarg :ex
-                 :accessor x-of :type integer))))
-    (is (eq 'x (getf spec :name)))
-    (is (equal '(+ 1 2) (getf spec :initform)))
-    (is (= 3 (funcall (getf spec :initfunction))))
-    (is (equal '(:x :ex) (getf spec :initargs)))
-    (is (equal '(x-of) (getf spec :readers)))
-    (is (equal '((setf x-of)) (getf spec :writers)))
-    (is (eq 'integer (getf spec :type)))))
-
-(test readers-and-writers-accumulate-in-order
-  (let ((spec (splice::canonicalize-slot-spec
-               '(x :reader r1 :reader r2 :writer w1))))
-    (is (equal '(r1 r2) (getf spec :readers)))
-    (is (equal '(w1) (getf spec :writers)))))
-
-;;; ---------------------------------------------------------------------
-;;; Union and final shapes
-
-(defun class-patch-over-old (&key add drop)
-  (splice::make-class-patch
-   :class-name 'shape-probe
-   :old-slot-specs (mapcar #'splice::canonicalize-slot-spec '(a (b :initform 1)))
-   :add-slots add
-   :added-slot-specs (mapcar #'splice::canonicalize-slot-spec  add)
-   :drop-slots drop))
-
-(test the-union-adds-new-slots-and-keeps-dropped-ones
-  (let ((cp (class-patch-over-old :add '(c) :drop '(b))))
-    (is (equal '(a b c) (names-of (splice::class-patch-union-slots cp))))))
-
-(test the-final-shape-drops-slots
-  (let ((cp (class-patch-over-old :add '(c) :drop '(b))))
-    (is (equal '(a c) (names-of (splice::class-patch-final-slots cp))))))
-
-(test an-added-slot-never-replaces-an-old-one
-  (let* ((cp (class-patch-over-old :add '((b :initform 99) c)))
-         (union (splice::class-patch-union-slots cp)))
-    (is (equal '(a b c) (names-of union)))
-    (is (eql 1 (getf (spec-named 'b union) :initform)))))
-
-;;; ---------------------------------------------------------------------
-;;; Capturing a live class
-
-(test capture-class-shape-reads-the-direct-slots
-  (multiple-value-bind (slots supers) (splice::capture-class-shape 'shape-probe)
-    (is (equal '(p q r) (names-of slots)))
-    (is (equal '(shape-base) supers))
-    (is (equal '(:p) (getf (spec-named 'p slots) :initargs)))
-    (is (equal '(p-of) (getf (spec-named 'p slots) :readers)))
-    (is (eql 5 (getf (spec-named 'q slots) :initform)))
-    (is (equal '((setf q-of)) (getf (spec-named 'q slots) :writers)))))
+;;; Instance slot states
 
 (test slot-states-record-unbound-slots
   (let* ((instance (make-instance 'shape-probe :p 1))
@@ -97,85 +16,6 @@
                                       (splice::capture-class-shape 'shape-probe))))
     (is (equal '((p :bound 1) (q :bound 5) (r :unbound)) states))
     (is (equal '(p 1 q 5) (splice::bound-values states)))))
-
-;;; ---------------------------------------------------------------------
-;;; A class to migrate
-;;; The tests redefine MIGRANT, so each one starts by putting it back.
-
-(defun reset-migrant ()
-  "Give MIGRANT its original shape, whatever the last test left it with."
-  (sb-mop:ensure-class 'migrant
-                       :direct-superclasses '(standard-object)
-                       :direct-slots (mapcar #'splice::canonicalize-slot-spec
-                                             *migrant-slots*)))
-
-(defmacro with-migration-tables (&body body)
-  "Run BODY against a fresh migration state, with MIGRANT in its original shape."
-  `(let ((splice::*migration-state* (splice::make-migration-state)))
-     (reset-migrant)
-     ,@body))
-
-(defun direct-slot-names (class-name)
-  (mapcar #'sb-mop:slot-definition-name
-          (sb-mop:class-direct-slots (find-class class-name))))
-
-(defun dollars-to-cents (instance old-values)
-  "The forward migration: CENTS from the old DOLLARS."
-  (setf (slot-value instance 'cents) (* 100 (getf old-values 'dollars 0))))
-
-(defun cents-to-dollars (instance new-values)
-  "The backward migration: DOLLARS from the discarded CENTS."
-  (setf (slot-value instance 'dollars) (/ (getf new-values 'cents 0) 100)))
-
-(defun dollars-to-cents-noting (instance old-values)
-  "A forward migration that also writes the old NOTE slot."
-  (dollars-to-cents instance old-values)
-  (setf (slot-value instance 'note) :migrated))
-
-(defun refuse-migration (instance values)
-  (declare (ignore instance values))
-  (error "probe migration refused"))
-
-(defun refuse-first-migration ()
-  "A backward migration that fails on its first call, as a traffic thread's
-touch might, and synthesizes DOLLARS on every later one."
-  (let ((calls 0))
-    (lambda (instance new-values)
-      (when (= 1 (incf calls))
-        (error "probe migration refused"))
-      (cents-to-dollars instance new-values))))
-
-(defun migrant-patch (&key (add '((cents :initform 0))) (drop '(dollars))
-                        (forward #'dollars-to-cents) (backward #'cents-to-dollars))
-  "A class patch on MIGRANT, dollars to cents unless told otherwise."
-  (splice::make-class-patch :class-name 'migrant :add-slots add :drop-slots drop
-                            :migrate-forward forward :migrate-backward backward))
-
-(defun migrant-set (name cp)
-  "An unregistered patch set holding CP, with MIGRANT's current shape captured
-as registration captures it."
-  (let ((ps (splice::make-patch-set :name name :class-patches (list cp))))
-    (splice::capture-old-class ps cp)
-    ps))
-
-(defun make-migrant-routed (ps route &rest initargs)
-  "A MIGRANT made inside a task pinned to ROUTE for PS."
-  (let ((splice::*task-epochs* (list (list ps route))))
-    (apply #'make-instance 'migrant initargs)))
-
-(defun open-backward-window (ps cp)
-  "Take the first two steps of ROLLBACK-CLASS-PATCH: file PS's entry for CP's
-class as :backward and put its original shape back. A touch now lands where a
-traffic thread's touch would during a rollback."
-  (splice::file-entry (splice::entry-in-phase (splice::entry-of ps cp) :backward))
-  (splice::apply-class-shape 'migrant
-                             (splice::class-patch-old-slot-specs cp)
-                             (splice::class-patch-old-superclass-names cp)))
-
-(defun stop-audit-log ()
-  "Mark the open log as stopped by a failed write, as a full disk would."
-  (setf (splice::audit-log-failure splice:*audit-log*)
-        (make-condition 'simple-error :format-control "probe write failure")))
 
 ;;; ---------------------------------------------------------------------
 ;;; Class migration on one thread
@@ -350,32 +190,7 @@ traffic thread's touch would during a rollback."
         (is-false (slot-boundp undone 'note)))))
 
 ;;; ---------------------------------------------------------------------
-;;; Slot options, overlap and vetoes
-
-(test capture-keeps-allocation-and-documentation
-  (let ((slots (splice::capture-class-shape 'shared-probe)))
-    (is (eq :class (getf (spec-named 'tally slots) :allocation)))
-    (is (equal "A label." (getf (spec-named 'label slots) :documentation)))))
-
-(test documentation-and-allocation-land-in-the-canonical-plist
-  (let ((spec (splice::canonicalize-slot-spec
-               '(x :documentation "An x." :allocation :class))))
-    (is (equal "An x." (getf spec :documentation)))
-    (is (eq :class (getf spec :allocation)))))
-
-(test the-union-and-final-shapes-share-one-initfunction
-  (let ((cp (class-patch-over-old :add '((c :initform 3)))))
-    (is (eq (getf (spec-named 'c (splice::class-patch-union-slots cp)) :initfunction)
-            (getf (spec-named 'c (splice::class-patch-final-slots cp)) :initfunction)))))
-
-(test a-dropped-slot-added-back-takes-its-new-spec
-  (let* ((cp (class-patch-over-old :add '((b :initform 99 :reader b-of)) :drop '(b)))
-         (union (splice::class-patch-union-slots cp))
-         (final (splice::class-patch-final-slots cp)))
-    (is (eql 1 (getf (spec-named 'b union) :initform)))
-    (is (equal '(b-of) (getf (spec-named 'b union) :readers)))
-    (is (equal '(a b) (names-of final)))
-    (is (eql 99 (getf (spec-named 'b final) :initform)))))
+;;; Overlap and vetoes
 
 (test a-class-with-subclasses-is-vetoed
   (let* ((cp (splice::make-class-patch :class-name 'shape-base :add-slots '(extra)))
@@ -384,10 +199,9 @@ traffic thread's touch would during a rollback."
             (splice:patch-vetoed-contract
              (veto-of (lambda () (splice::capture-old-class ps cp))))))))
 
-(test the-registry-and-shim-factories-are-synchronized
+(test the-registry-is-synchronized
   (is (sb-ext:hash-table-synchronized-p
-       (splice::migration-state-registry splice::*migration-state*)))
-  (is (sb-ext:hash-table-synchronized-p splice::*shim-factories*)))
+       (splice::migration-state-registry splice::*migration-state*))))
 
 (test a-shared-slot-stays-shared-through-canary-and-rollback
   (with-migration-tables
@@ -409,7 +223,7 @@ traffic thread's touch would during a rollback."
                 (splice:patch-vetoed-contract
                  (veto-of (lambda () (migrant-set 'option-probe cp)))))))))
 
-(test added-an-existing-slot-without-dropping-it-is-vetoed
+(test adding-an-existing-slot-without-dropping-it-is-vetoed
   (with-migration-tables
       (let ((cp (migrant-patch :add '((status :initform :fresh)) :drop '())))
         (is (eq :slot-conflict
@@ -434,20 +248,16 @@ traffic thread's touch would during a rollback."
 ;;; Each test asserts today's wrong behavior; the guide named in its
 ;;; docstring rewrites it.
 
-(test promotion-leaves-an-untouched-instance-unmigrated
-  "Pins T2: the registry entry goes at promotion, so a later first touch
-skips :migrate-forward. Guide 04 (04-after-promotion.md) rewrites it."
+(test promotion-leaves-an-untouched-instance-on-first-touch
   (with-migration-tables
       (let* ((untouched (make-instance 'migrant :dollars 20))
              (cp (migrant-patch))
              (ps (migrant-set 'straggler-probe cp)))
         (splice::begin-class-canary ps cp)
         (splice::promote-class-patch ps cp)
-        (is (eql 0 (slot-value untouched 'cents))))))
+        (is (eql 2000 (slot-value untouched 'cents))))))
 
-(test the-forward-audit-records-pre-state-values
-  "Pins T67's audit half: application data lands in the log. Guide 04
-rewrites it."
+(test the-forward-audit-records-pre-state-values-hash
   (with-audit-log (path)
     (with-migration-tables
         (let* ((o (make-instance 'migrant :dollars 20))
@@ -457,4 +267,5 @@ rewrites it."
           (slot-value o 'cents)
           (let ((entry (find :instance-migration (log-entries path)
                              :key (lambda (e) (getf e :event)))))
-            (is (member 20 (getf entry :pre-state))))))))
+            (is (= 64 (length (getf entry :pre-state-hash))))
+            (is-false (getf entry :pre-state)))))))

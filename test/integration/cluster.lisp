@@ -1,23 +1,11 @@
 ;;;; cluster.lisp: one conductor and one member wired together in this
-;;;; image over the test wire (unit/protocol.lisp). No socket, but the
-;;;; member's set is live and tasks run against it.
+;;;; image over the test wire (unit/cluster-fixtures.lisp). No socket, but
+;;;; the member's set is live and tasks run against it.
 
 (in-package #:splice-tests)
 
 (def-suite live-cluster :in integration)
 (in-suite live-cluster)
-
-(defun drive-probe-task (cluster-member id)
-  "Run one task over PROTOCOL-PROBE while CLUSTER-MEMBER's set canaries
-sending its health every tenth task, otherwise wait a moment"
-  (let ((ps (splice/cluster::member-patch-set cluster-member)))
-    (if (and ps (splice::canary-stage-p (splice:patch-set-state ps)))
-        (progn
-          (splice:with-task (:id id :swallow-errors t)
-            (funcall 'protocol-probe id))
-          (when (zerop (mod id 10))
-            (splice/cluster:member-send-health cluster-member)))
-        (sleep 0.01))))
 
 (test one-member-runs-in-process
   (let* ((wire (make-test-wire))

@@ -57,6 +57,7 @@
   (min-effect 0.3d0)
   (stage-limit 40000)
   (stage :none)
+  (settled-error-log-odds 0d0)  ; error log odds of every stage before STAGE
   control-ring             ; recent control outcomes, for the confound check
   null-ring                ; a longer control history the tests' nulls come from
   (confound-threshold 0.15)          ; control failure rate above this => FROZEN

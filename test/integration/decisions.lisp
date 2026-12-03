@@ -7,21 +7,6 @@
 (def-suite live-decisions :in integration)
 (in-suite live-decisions)
 
-(defun choosing (restart seen)
-  "Handler that pushes the decision onto (car SEEN) and invokes RESTART."
-  (lambda (c)
-    (push c (car seen))
-    (funcall restart c)))
-
-(defun canary-ended-p (ps)
-  (lambda () (not (splice::canary-stage-p (splice:patch-set-state ps)))))
-
-(defun timeout-probe-set (name)
-  "Healthy set whose first outcome times the stage out."
-  (let ((ps (healthy-probe-set name)))
-    (setf (splice::patch-set-stage-limit ps) 1)
-    ps))
-
 (test outside-the-macro-a-reject-is-settled-by-splice
   (with-installed-set (ps (failing-probe-set 'unasked-reject))
     (let ((asked (list '())))

@@ -204,9 +204,9 @@ or PATCH-VETOED when a static check refuses."
 
 (defun empty-cluster (alpha beta)
   "Cluster with no members, whose pooled error test rejects at 2/ALPHA.
-That is a single stage's share: each member's own tests reject at one over
-TEST-ALPHA, split across every stage, and the pooled test takes no share of
-that split. BETA sizes stage budgets, not this threshold."
+Members report session log odds that a stage change never resets, so the
+pool is one test over the whole session, with half of ALPHA as its own share
+beside each member's own tests. BETA sizes stage budgets, not this threshold."
   (declare (ignore beta))
   (make-cluster :upper-milli (round (* 1000 (log (/ 2d0 alpha))))))
 
@@ -244,7 +244,9 @@ that split. BETA sizes stage budgets, not this threshold."
           (cluster-members cluster)))
 
 (defun pooled-llr-milli (cluster)
-  "Members' latest LLRs summed. Independent add"
+  "Members' latest session LLRs summed. Independent members' tests multiply,
+so their log odds add. A member that stopped reporting keeps its last value,
+since dropping a low one would raise the sum on a schedule the data sets"
   (reduce #'+ (cluster-members cluster) :key #'member-view-llr-milli))
 
 (defun member-rolled-back-p (view)
@@ -666,14 +668,15 @@ the conductor gates only rollback"
                            extra)))))
 
 (defun health-message (ps)
-  "PS's error test as a :HEALTH message, with the log odds in thousandths"
-  (let ((stage (splice::patch-set-stage ps)))
+  "PS's error test as a :HEALTH message. :LLR-MILLI is the whole session's
+error log odds in thousandths, which a stage change never resets. Read under
+the set lock, so the fields come from one moment"
+  (splice::with-set-lock (ps)
     (list :health
           :state (splice:patch-set-state ps)
           :fraction (splice::patch-set-current-fraction ps)
-          :n (splice::canary-stage-observations stage)
-          :llr-milli (round (* 1000 (splice:mixture-log-odds
-                                     (splice::canary-stage-error-test stage)))))))
+          :n (splice::canary-stage-observations (splice::patch-set-stage ps))
+          :llr-milli (round (* 1000 (splice::session-error-log-odds ps))))))
 
 (defun member-send-health (cluster-member)
   "Send the conductor the member's current SPRT health. The host's workload

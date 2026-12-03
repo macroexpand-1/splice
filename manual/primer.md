@@ -149,7 +149,7 @@ Rollback undid all of it:
 - Instances migrated forward were migrated back.
   28 came back exactly from the journal.
   32 were created under the new shape, so their old values were rebuilt with the backward migration.
-  415 were never migrated and needed nothing.
+  415 were created by old code during the canary, so dropping the added slots was all they needed.
 
 ### Trace
 

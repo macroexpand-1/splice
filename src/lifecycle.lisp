@@ -156,12 +156,26 @@ or one on a set that isn't registered, is refused with ILLEGAL-TRANSITION."
       (enter-stage ps 0))
     ps))
 
+(defun stage-error-log-odds (stage)
+  "STAGE's error-test log odds, or 0 when STAGE is :NONE"
+  (if (eq stage :none)
+      0d0
+      (mixture-log-odds (canary-stage-error-test stage))))
+
+(defun session-error-log-odds (ps)
+  "PS's error log odds over its whole session: every earlier stage's final
+value plus the current stage's. A stage change never resets it, so the
+cluster's pooled test can sum it across members. Caller holds the lock."
+  (+ (patch-set-settled-error-log-odds ps)
+     (stage-error-log-odds (patch-set-stage ps))))
+
 (defun enter-stage (ps index)
-  "Enter ramp stage INDEX. Caller holds the lock."
+  "Enter ramp stage INDEX, keeping the outgoing stage's error log odds in the
+session total. Caller holds the lock."
   (let ((fraction (nth index (patch-set-ramp ps))))
     (setf (patch-set-stage-index ps) index
           (patch-set-current-fraction ps) fraction
-
+          (patch-set-settled-error-log-odds ps) (session-error-log-odds ps)
           (patch-set-stage ps) (fresh-stage ps fraction))
     (transition ps (stage-keyword fraction)
                 :fraction fraction
@@ -594,6 +608,9 @@ longer offered."
          :sealed)
         (t (refuse-locked ps :seal))))
 
+;;; ---------------------------------------------------------------------
+;;; Queries and waiting
+
 (defun reverse-migration-report (name)
   "The reversal counts recorded by the last completed rollback of NAME or
 :NOT-ROLLED-BACK"
@@ -612,75 +629,3 @@ longer offered."
         (when (member state states) (return state))
         (when (> (get-internal-real-time) deadline) (return :timeout))
         (sleep 0.01)))))
-
-;;; ---------------------------------------------------------------------
-;;; Audit-log reconstruction vs. the live image
-
-;;; An impl or shape from RECONSTRUCT-STATE is (kind set-name). Every lookup
-;;; below takes the whole impl or shape, so it searches only the set named.
-
-(defun find-fn-patch (name impl)
-  "The fn-patch for NAME in the set IMPL names or :UNPATCHED"
-  (let ((ps (find-patch-set (second impl))))
-    (or (and ps (find name (patch-set-fn-patches ps) :key #'fn-patch-name))
-        :unpatched)))
-
-(defun find-class-patch (class-name shape)
-  "The class-patch for CLASS-NAME in the set SHAPE names or :UNPATCHED"
-  (let ((ps (find-patch-set (second shape))))
-    (or (and ps (find class-name (patch-set-class-patches ps)
-                      :key #'class-patch-class-name))
-        :unpatched)))
-
-(defun impl-function (fp impl)
-  "The function object IMPL's kind names for FP"
-  (ecase (first impl)
-    (:original (fn-patch-old-fn fp))
-    (:shimmed (fn-patch-shim fp))
-    (:new (fn-patch-new-fn fp))))
-
-(defun shape-slot-names (cp shape)
-  "Slot names CP's class has in SHAPE's kind"
-  (mapcar (lambda (spec) (getf spec :name))
-          (ecase (first shape)
-            (:original (class-patch-old-slot-specs cp))
-            (:union (class-patch-union-slots cp))
-            (:new (class-patch-final-slots cp)))))
-
-(defun live-slot-names (class-name)
-  "Direct slot names of the live class CLASS-NAME or :NO-CLASS"
-  (let ((class (find-class class-name nil)))
-    (cond ((null class) :no-class)
-          (t (sb-mop:finalize-inheritance class)
-             (mapcar #'sb-mop:slot-definition-name
-                     (sb-mop:class-direct-slots class))))))
-
-(defun function-mismatch (name impl)
-  "How the live function NAME differs from IMPL or :MATCH"
-  (let ((fp (find-fn-patch name impl)))
-    (cond ((eq fp :unpatched) (list name :no-registry-object impl))
-          ((eq (fdefinition name) (impl-function fp impl)) :match)
-          (t (list name :fdefinition-mismatch impl)))))
-
-(defun class-mismatch (class-name shape)
-  "How the live class CLASS-NAME differs from SHAPE or :MATCH"
-  (let ((cp (find-class-patch class-name shape))
-        (live (live-slot-names class-name)))
-    (cond ((eq cp :unpatched) (list class-name :no-registry-object shape))
-          ((and (listp live)
-                (null (set-exclusive-or (shape-slot-names cp shape) live)))
-           :match)
-          (t (list class-name :class-shape-mismatch shape
-                              :expected (shape-slot-names cp shape) :live live)))))
-
-(defun verify-reconstruction (path)
-  "Reconstruct expected image state from the audit log at PATH and compare
-against the live image. Returns (values ok mismatches state)."
-  (let* ((state (reconstruct-state path))
-         (mismatches
-           (remove :match
-                   (append (loop for (name . impl) in (getf state :functions)
-                                 collect (function-mismatch name impl))
-                           (loop for (cname . shape) in (getf state :classes)
-                                 collect (class-mismatch cname shape))))))
-    (values (null mismatches) mismatches state)))

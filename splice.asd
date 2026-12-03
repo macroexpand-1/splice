@@ -14,9 +14,12 @@ the reversible class migration, and the hash-chained log. Very specifically load
                              (:file "audit")
                              (:file "sprt")
                              (:file "router")
+                             (:file "class-shape")
                              (:file "migration")
                              (:file "patch")
+                             (:file "shims")
                              (:file "lifecycle")
+                             (:file "reconstruct")
                              (:file "decisions"))))
   :in-order-to ((test-op (test-op "splice/tests"))))
 
@@ -47,13 +50,17 @@ the member. No transport, so like splice it loads no SBCL contribs."
   :components ((:module "test/unit"
                 :serial t
                 :components ((:file "package")
+                             (:file "fixtures")
                              (:file "sha256")
                              (:file "sprt")
                              (:file "router")
                              (:file "audit")
                              (:file "patch")
+                             (:file "shims")
+                             (:file "class-shape")
                              (:file "migration")
                              (:file "lifecycle")
+                             (:file "reconstruct")
                              (:file "decisions"))))
   :perform (test-op (o c)
                     (declare (ignore o c))
@@ -68,7 +75,9 @@ package and fixtures and runs *no* socket."
   :depends-on ("splice/tests" "splice/cluster" "fiveam")
   :serial t
   :components ((:module "test/unit"
-                :components ((:file "protocol"))))
+                :serial t
+                :components ((:file "cluster-fixtures")
+                             (:file "protocol"))))
   :perform (test-op (o c)
                     (declare (ignore o c))
                     (unless (every (lambda (suite)
