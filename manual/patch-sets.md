@@ -124,15 +124,18 @@ Registration runs these checks, and the first one to fail vetoes the set.
 | --- | --- | --- |
 | Name | `:static-name-in-use` | An unfinished set of the same name is past registered |
 | Existence | `:static-missing` | A function, generic function, class, or method is missing |
+| Subclasses | `:has-subclasses` | A class clause's class has direct subclasses |
+| Slot specs | `:bad-slot-spec` | An added slot uses an option splice does not know |
+| Slot names | `:slot-conflict` | An added slot names an existing slot the clause does not drop |
 | Options | `:invalid-option` | An option breaks a rule in [Options](#options) |
-| Overlap | `:static-overlap` | Another unfinished set patches one of the same functions |
+| Overlap | `:static-overlap` | Another unfinished set patches one of the same functions or classes |
 | Lambda list | `:static-arity` | The new function refuses a call the old one accepts |
 | Inlining | `:static-inlining` | The function is proclaimed `inline` or `maybe-inline` |
 
 A missing function here means one that is not fbound.
 A set is finished once it is `:rolled-back`, `:promoted`, or `:vetoed`.
 A same-named set that is still registered or finished is replaced by the new declaration.
-The overlap check compares function clauses only; two sets may name the same method or class.
+The overlap check compares function and class clauses; two sets may name the same method.
 
 The exact lambda-list rules are under [Lambda-List Coverage](#lambda-list-coverage).
 
@@ -210,6 +213,8 @@ Use it on finished sets.
 ### Check Order
 
 `register-patch-set` in `src/patch.lisp` runs the registration checks in the order of the table, from name to inlining.
+The three class checks run per class clause, in declaration order, after its existence check.
+The lambda-list and inlining checks run per function clause, both on one function before the next.
 
 ### Lambda-List Coverage
 

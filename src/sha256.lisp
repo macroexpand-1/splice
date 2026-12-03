@@ -24,6 +24,9 @@
                        #x748f82ee #x78a5636f #x84c87814 #x8cc70208
                        #x90befffa #xa4506ceb #xbef9a3f7 #xc67178f2))))
 
+;;; ---------------------------------------------------------------------
+;;; The digest
+
 (declaim (inline rot32 shr32 add32))
 (defun rot32 (x n)
   (declare (type (unsigned-byte 32) x) (type (integer 0 31) n))
@@ -95,6 +98,9 @@
                      do (setf (aref out (+ (* 4 i) j))
                               (ldb (byte 8 (* 8 (- 3 j))) (aref h i)))))
       out)))
+
+;;; ---------------------------------------------------------------------
+;;; Hex entry points
 
 (defun string-to-utf8 (string)
   (sb-ext:string-to-octets string :external-format :utf-8))

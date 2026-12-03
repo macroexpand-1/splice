@@ -156,12 +156,26 @@ or one on a set that isn't registered, is refused with ILLEGAL-TRANSITION."
       (enter-stage ps 0))
     ps))
 
+(defun stage-error-log-odds (stage)
+  "STAGE's error-test log odds, or 0 when STAGE is :NONE"
+  (if (eq stage :none)
+      0d0
+      (mixture-log-odds (canary-stage-error-test stage))))
+
+(defun session-error-log-odds (ps)
+  "PS's error log odds over its whole session: every earlier stage's final
+value plus the current stage's. A stage change never resets it, so the
+cluster's pooled test can sum it across members. Caller holds the lock."
+  (+ (patch-set-settled-error-log-odds ps)
+     (stage-error-log-odds (patch-set-stage ps))))
+
 (defun enter-stage (ps index)
-  "Enter ramp stage INDEX. Caller holds the lock."
+  "Enter ramp stage INDEX, keeping the outgoing stage's error log odds in the
+session total. Caller holds the lock."
   (let ((fraction (nth index (patch-set-ramp ps))))
     (setf (patch-set-stage-index ps) index
           (patch-set-current-fraction ps) fraction
-
+          (patch-set-settled-error-log-odds ps) (session-error-log-odds ps)
           (patch-set-stage ps) (fresh-stage ps fraction))
     (transition ps (stage-keyword fraction)
                 :fraction fraction
@@ -477,14 +491,44 @@ operator cannot move the set out of."
   (dolist (cp (patch-set-class-patches ps))
     (promote-class-patch ps cp))
   (with-set-lock (ps)
-    (transition ps :promoted))
+    (transition ps :promoted)
+    (schedule-seal ps (patch-set-retention-seconds ps)))
   (audit :promotion :patch-set (patch-set-name ps)
                     :functions (mapcar (lambda (fp)
                                          (list :name (fn-patch-name fp)
                                                :installed (fn-patch-new-source-hash fp)))
                                        (patch-set-fn-patches ps))
-                    :journal-retained (migration-journal-count))
+                    :journal-retained (migration-journal-count (patch-set-name ps)))
   :promoted)
+
+;;; ---------------------------------------------------------------------
+;;; Retention
+;;; A promoted set seals itself when its window ends, once no set in the
+;;; image is canarying.
+
+(defun schedule-seal (ps seconds)
+  "Arm PS's seal timer to fire after SECONDS. Caller holds PS's lock, so an
+unregister or a seal never misses the timer this arms"
+  (let ((timer (sb-ext:make-timer (lambda () (seal-when-quiet ps))
+                                  :name (format nil "splice-seal-~a" (patch-set-name ps))
+                                  :thread t)))
+    (setf (patch-set-seal-timer ps) timer)
+    (sb-ext:schedule-timer timer seconds)))
+
+(defun seal-when-quiet (ps)
+  "Seal PS unless a set in the image is canarying. If canarying, try again
+a minute later or one window later, whichever is sooner."
+  (with-set-lock (ps)
+    (seal-when-quiet-locked ps)))
+
+(defun seal-when-quiet-locked (ps)
+  "Returns :UNREGISTERED when PS left the registry before the timer fired,
+:RESCHEDULED while a set is canarying, otherwise what SEAL-LOCKED returns."
+  (cond ((not (eq ps (find-patch-set (patch-set-name ps)))) :unregistered)
+        ((active-canary-sets)
+         (schedule-seal ps (min 60 (patch-set-retention-seconds ps)))
+         :rescheduled)
+        (t (seal-locked ps "retention window"))))
 
 ;;; ---------------------------------------------------------------------
 ;;; Operator entry points and FROZEN handling
@@ -577,22 +621,33 @@ otherwise."
            :promoting)
           (t (refuse-locked ps :promote)))))
 
+(defun cancel-seal-timer (ps)
+  (let ((timer (patch-set-seal-timer ps)))
+    (unless (eq timer :none)
+      (sb-ext:unschedule-timer timer)
+      (setf (patch-set-seal-timer ps) :none))))
+
 (defun seal-patch (name &key (operator "unspecified"))
-  "Release a promoted set's migration journal; rollback of this set is no
-longer offered."
+  "Seal a promoted set now. Migrate the stragglers, release its migration journal,
+and retire its class entries. Rolling back of this set is not offered.
+Sealing again retries any straggler that failed."
   (let ((ps (resolve-patch-set name)))
     (with-set-lock (ps)
       (seal-locked ps operator))))
 
 (defun seal-locked (ps operator)
-  (cond ((patch-set-sealed ps) :no-change)
-        ((eq :promoted (patch-set-state ps))
-         (setf (patch-set-sealed ps) t)
-         (audit :sealed :patch-set (patch-set-name ps) :operator operator)
-         ;; outside the set lock, so the migration lock never nests in it
-         (defer (lambda () (seal-class-journal ps)))
-         :sealed)
-        (t (refuse-locked ps :seal))))
+  (cond ((not (eq :promoted (patch-set-state ps))) (refuse-locked ps :seal))
+        ((and (patch-set-sealed ps) (not (class-patches-held-p ps))) :no-change)
+        (t (cancel-seal-timer ps)
+           (unless (patch-set-sealed ps)
+             (setf (patch-set-sealed ps) t)
+             (audit :sealed :patch-set (patch-set-name ps) :operator operator))
+           ;; outside the set lock, so migration lock never nests here
+           (defer (lambda () (seal-class-patches ps)))
+           :sealed)))
+
+;;; ---------------------------------------------------------------------
+;;; Queries and waiting
 
 (defun reverse-migration-report (name)
   "The reversal counts recorded by the last completed rollback of NAME or
@@ -600,7 +655,16 @@ longer offered."
   (patch-set-last-reversal-report (resolve-patch-set name)))
 
 (defun unregister-patch-set (name)
-  (remhash name *patch-sets*))
+  "Forget the set NAME, canceling its pending seal. Under the set's lock, so a
+seal timer that is rescheduling itself either finishes first and is canceled
+here, or runs after and finds the set gone. Returns :UNREGISTERED or :UNKNOWN."
+  (let ((ps (find-patch-set name)))
+    (if ps
+        (with-set-lock (ps)
+          (cancel-seal-timer ps)
+          (remhash name *patch-sets*)
+          :unregistered)
+        :unknown)))
 
 (defun wait-for-state (name-or-ps states &key (timeout 30))
   "Block until the set reaches one of STATES and return it or :TIMEOUT"
@@ -612,75 +676,3 @@ longer offered."
         (when (member state states) (return state))
         (when (> (get-internal-real-time) deadline) (return :timeout))
         (sleep 0.01)))))
-
-;;; ---------------------------------------------------------------------
-;;; Audit-log reconstruction vs. the live image
-
-;;; An impl or shape from RECONSTRUCT-STATE is (kind set-name). Every lookup
-;;; below takes the whole impl or shape, so it searches only the set named.
-
-(defun find-fn-patch (name impl)
-  "The fn-patch for NAME in the set IMPL names or :UNPATCHED"
-  (let ((ps (find-patch-set (second impl))))
-    (or (and ps (find name (patch-set-fn-patches ps) :key #'fn-patch-name))
-        :unpatched)))
-
-(defun find-class-patch (class-name shape)
-  "The class-patch for CLASS-NAME in the set SHAPE names or :UNPATCHED"
-  (let ((ps (find-patch-set (second shape))))
-    (or (and ps (find class-name (patch-set-class-patches ps)
-                      :key #'class-patch-class-name))
-        :unpatched)))
-
-(defun impl-function (fp impl)
-  "The function object IMPL's kind names for FP"
-  (ecase (first impl)
-    (:original (fn-patch-old-fn fp))
-    (:shimmed (fn-patch-shim fp))
-    (:new (fn-patch-new-fn fp))))
-
-(defun shape-slot-names (cp shape)
-  "Slot names CP's class has in SHAPE's kind"
-  (mapcar (lambda (spec) (getf spec :name))
-          (ecase (first shape)
-            (:original (class-patch-old-slot-specs cp))
-            (:union (class-patch-union-slots cp))
-            (:new (class-patch-final-slots cp)))))
-
-(defun live-slot-names (class-name)
-  "Direct slot names of the live class CLASS-NAME or :NO-CLASS"
-  (let ((class (find-class class-name nil)))
-    (cond ((null class) :no-class)
-          (t (sb-mop:finalize-inheritance class)
-             (mapcar #'sb-mop:slot-definition-name
-                     (sb-mop:class-direct-slots class))))))
-
-(defun function-mismatch (name impl)
-  "How the live function NAME differs from IMPL or :MATCH"
-  (let ((fp (find-fn-patch name impl)))
-    (cond ((eq fp :unpatched) (list name :no-registry-object impl))
-          ((eq (fdefinition name) (impl-function fp impl)) :match)
-          (t (list name :fdefinition-mismatch impl)))))
-
-(defun class-mismatch (class-name shape)
-  "How the live class CLASS-NAME differs from SHAPE or :MATCH"
-  (let ((cp (find-class-patch class-name shape))
-        (live (live-slot-names class-name)))
-    (cond ((eq cp :unpatched) (list class-name :no-registry-object shape))
-          ((and (listp live)
-                (null (set-exclusive-or (shape-slot-names cp shape) live)))
-           :match)
-          (t (list class-name :class-shape-mismatch shape
-                              :expected (shape-slot-names cp shape) :live live)))))
-
-(defun verify-reconstruction (path)
-  "Reconstruct expected image state from the audit log at PATH and compare
-against the live image. Returns (values ok mismatches state)."
-  (let* ((state (reconstruct-state path))
-         (mismatches
-           (remove :match
-                   (append (loop for (name . impl) in (getf state :functions)
-                                 collect (function-mismatch name impl))
-                           (loop for (cname . shape) in (getf state :classes)
-                                 collect (class-mismatch cname shape))))))
-    (values (null mismatches) mismatches state)))

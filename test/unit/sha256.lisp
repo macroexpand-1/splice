@@ -9,8 +9,6 @@
 (def-suite sha256 :in splice-tests)
 (in-suite sha256)
 
-(defun a-run (n) (make-string n :initial-element #\a))
-
 (test fips-180-4-vectors
   (is (string= "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
                (splice:sha256-hex "")))

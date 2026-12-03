@@ -1,13 +1,10 @@
-;;;; patch.lisp: patch-set declaration, registration, contracts, and shims.
+;;;; patch.lisp: patch-set declaration, static checks, registration, and
+;;;; contracts. The shims that route calls are in shims.lisp.
 
 (in-package #:splice)
 
 (defvar *contract-context* nil
   "Bound to the patch set while its contracts run, so SPLICE:NEW resolves.")
-
-(defvar *shim-factories* (make-hash-table :test #'eql)
-  "Shim factories compiled once per arity. Skipping &REST/APPLY cuts canary
-call cost from ~2x to ~1.5x.")
 
 (defstruct (call-shape (:copier nil))
   "Every call a lambda list accepts. TAIL is what may follow the positional
@@ -67,7 +64,8 @@ OTHER-KEYS is :ALLOWED)."
 
 (defmacro defpatch-set (name (&key description ticket (ramp ''(5 25 100))
                                 paired-fallback (alpha 0.01d0) (beta 0.05d0)
-                                (min-effect 0.3d0) (stage-limit 40000))
+                                (min-effect 0.3d0) (stage-limit 40000)
+                                (retention-seconds 3600))
                         &body clauses)
   "Declare a coherent patch set. Clauses:
   (:function name lambda-form)
@@ -81,6 +79,7 @@ OTHER-KEYS is :ALLOWED)."
                     :ramp ,ramp :paired-fallback ,paired-fallback
                     :alpha ,alpha :beta ,beta
                     :min-effect ,min-effect :stage-limit ,stage-limit
+                    :retention-seconds ,retention-seconds
                     :fn-patches (list ,@(clause-forms :function clauses))
                     :method-patches (list ,@(clause-forms :method clauses))
                     :class-patches (list ,@(clause-forms :class clauses))
@@ -209,10 +208,17 @@ call OLD accepts, or :COVERS"
     (remove-if-not (lambda (name) (member name theirs))
                    (mapcar #'fn-patch-name (patch-set-fn-patches ps)))))
 
+(defun shared-class-names (ps other)
+  "Names of the classes both PS and OTHER patch in PS's order"
+  (let ((theirs (mapcar #'class-patch-class-name (patch-set-class-patches other))))
+    (remove-if-not (lambda (name) (member name theirs))
+                   (mapcar #'class-patch-class-name (patch-set-class-patches ps)))))
+
 (defun check-overlap (ps)
-  "At most one in-flight canary per function (Erlang's two-version cap)."
+  "At most one in-flight canary per function or class (Erlang's two-version cap)."
   (dolist (other (other-in-flight-sets ps))
-    (let ((shared (shared-function-names ps other)))
+    (let ((shared (append (shared-function-names ps other)
+                          (shared-class-names ps other))))
       (when shared
         (veto ps :static-overlap
               (format nil "~a is already in flight in set ~a"
@@ -270,15 +276,57 @@ method for rollback."
                     (method-patch-specializer-names mp))))
     (setf (method-patch-old-method mp) method)))
 
+(defun check-no-subclasses (ps cp)
+  "Veto PS when CP's class has subclasses whose instances migration would skip"
+  (let ((subclasses (sb-mop:class-direct-subclasses
+                     (find-class (class-patch-class-name cp)))))
+    (when subclasses
+      (veto ps :has-subclasses
+            (format nil "class ~a has subclasses ~{~a~^, ~}"
+                    (class-patch-class-name cp) (mapcar #'class-name subclasses))))))
+
+(defun canonical-added-slots (ps cp)
+  "CP's added slot specs (canonicalized). Vetoes PS on a spec that doesn't canonicalize"
+  (handler-case (mapcar #'canonicalize-slot-spec (class-patch-add-slots cp))
+    (error (e) (veto ps :bad-slot-spec (princ-to-string e)))))
+
+(defun check-added-slots (ps cp added)
+  "Veto PS when an added slot names an old slot that CP doesn't drop"
+  (let ((clash (find-if (lambda (spec)
+                          (and (spec-named-in (slot-spec-name spec)
+                                              (class-patch-old-slot-specs cp))
+                               (not (member (slot-spec-name spec)
+                                            (class-patch-drop-slots cp)))))
+                        added)))
+    (when clash
+      (veto ps :slot-conflict
+            (format nil  "~a adds ~a, an existing slot it does not drop"
+                    (class-patch-class-name cp) (slot-spec-name clash))))))
+
+(defun check-class-unheld (ps cp)
+  "Veto PS when another set's migration entry still holds CP's class"
+  (let ((entry (entry-for-class (class-patch-class-name cp))))
+    (when (migration-entry-p entry)
+      (veto ps :class-held
+            (format nil "class ~a is held by set ~a until it is sealed"
+                    (class-patch-class-name cp)
+                    (patch-set-name (migration-entry-patch-set entry)))))))
+
 (defun capture-old-class (ps cp)
-  "Check CP's class exists, then record its current shape for rollback."
+  "Check CP's class can be patched. Record its current setup for rollback
+and its added slots (canonicalized)"
   (unless (find-class (class-patch-class-name cp) nil)
     (veto ps :static-missing
           (format nil "class ~a does not exist" (class-patch-class-name cp))))
+  (check-class-unheld ps cp)
+  (check-no-subclasses ps cp)
   (multiple-value-bind (slots supers)
       (capture-class-shape (class-patch-class-name cp))
     (setf (class-patch-old-slot-specs cp) slots
-          (class-patch-old-superclass-names cp) supers)))
+          (class-patch-old-superclass-names cp) supers))
+  (let ((added (canonical-added-slots ps cp)))
+    (check-added-slots ps cp added)
+    (setf (class-patch-added-slot-specs cp) added)))
 
 (defun capture-old-world (ps)
   "Record everything PS replaces. The static checks that follow need it."
@@ -429,159 +477,3 @@ any task, so a plain call reaches old code."
     (unless fp (error "~a is not patched by ~a" name
                       (patch-set-name *contract-context*)))
     (fn-patch-new-fn fp)))
-
-;;; ---------------------------------------------------------------------
-;;; Shims
-;;; The per-task routing indirection.
-;;; Every shim asks which route its task is pinned to, then either calls old
-;;; code or calls new code with its errors noted as canary anomalies. The
-;;; three kinds of shim differ only in how they pass arguments, so the shared
-;;; steps are ordinary functions and the generated code forwards to them.
-
-(defun arg-names (n)
-  "Argument symbols A0 to An-1, for generated lambdas and methods."
-  (loop for i below n collect (intern (format nil "A~d" i) :splice)))
-
-(defun call-new-noting-anomalies (ps run-new)
-  "Call RUN-NEW. An error or storage condition is noted as a canary anomaly
-and keeps unwinding."
-  (handler-bind (((or error storage-condition)
-                   (lambda (e) (note-anomaly ps e))))
-    (funcall run-new)))
-
-(defun call-new-falling-back (ps run-new run-old)
-  "Call RUN-NEW. An error or storage condition is noted as a canary anomaly
-and answered by calling RUN-OLD instead."
-  (handler-case (funcall run-new)
-    ((or error storage-condition) (e)
-      (note-anomaly ps e)
-      (note-fallback ps)
-      (funcall run-old))))
-
-(defun call-new (ps run-new run-old)
-  "Run new code for a function shim, falling back to old code on an error
-when PS has paired fallback."
-  (if (patch-set-paired-fallback ps)
-      (call-new-falling-back ps run-new run-old)
-      (call-new-noting-anomalies ps run-new)))
-
-;;; ---------------------------------------------------------------------
-;;; Function shims
-
-(defun fixed-arity-factory-form (arity)
-  "Source of a factory (ps old new) -> shim taking exactly ARITY arguments.
-The old route is a direct call; closures are built only on the new route."
-  (let ((args (arg-names arity)))
-    `(lambda (ps old new)
-       (lambda ,args
-         (if (eq (task-route-for ps) :new)
-             (flet ((run-new () (funcall new ,@args))
-                    (run-old () (funcall old ,@args)))
-               (declare (dynamic-extent #'run-new #'run-old))
-               (call-new ps #'run-new #'run-old))
-             (funcall old ,@args))))))
-
-(defun shim-factory (arity)
-  "The compiled factory for ARITY, compiled on first use."
-  (or (gethash arity *shim-factories*)
-      (setf (gethash arity *shim-factories*)
-            (compile nil (fixed-arity-factory-form arity)))))
-
-(defun variadic-shim (ps old new)
-  "Shim for a function taking optional, rest or keyword arguments. Every
-call goes through &REST and APPLY, so it is slower than a fixed-arity shim."
-  (lambda (&rest args)
-    (declare (dynamic-extent args))
-    (flet ((run-new () (apply new args))
-           (run-old () (apply old args)))
-      (declare (dynamic-extent #'run-new #'run-old))
-      (if (eq (task-route-for ps) :new)
-          (call-new ps #'run-new #'run-old)
-          (run-old)))))
-
-(defun make-shim (ps fp)
-  "Shim routing FP's function on the task's pinned route."
-  (let ((old (fn-patch-old-fn fp))
-        (new (fn-patch-new-fn fp)))
-    (let ((arity (fixed-arity (lambda-list-of old))))
-      (if (eq :variadic arity)
-          (variadic-shim ps old new)
-          (funcall (shim-factory arity) ps old new)))))
-
-(defun fixed-arity (lambda-list)
-  "The one argument count LAMBDA-LIST takes, or :VARIADIC when it takes a
-range or can't be read"
-  (if (eq :unknown lambda-list)
-      :variadic
-      (let ((shape (parse-call-shape lambda-list)))
-        (if (and (eq :none (call-shape-tail shape))
-                 (= (call-shape-min shape) (call-shape-positional shape)))
-            (call-shape-min shape)
-            :variadic))))
-
-(defun install-fn-shims (ps)
-  (dolist (fp (patch-set-fn-patches ps))
-    (let ((shim (make-shim ps fp)))
-      (setf (fn-patch-shim fp) shim
-            (fdefinition (fn-patch-name fp)) shim))))
-
-(defun remove-fn-shims (ps &key (world :old))
-  "Replace shims with one world: :old for rollback, :new for promotion."
-  (dolist (fp (patch-set-fn-patches ps))
-    (setf (fdefinition (fn-patch-name fp))
-          (ecase world
-            (:old (fn-patch-old-fn fp))
-            (:new (fn-patch-new-fn fp))))
-    (setf (fn-patch-shim fp) nil)))
-
-;;; ---------------------------------------------------------------------
-;;; Method shims
-
-(defun old-method-callable (mp)
-  "A function that invokes the captured old method's body."
-  (let ((mf (sb-mop:method-function (method-patch-old-method mp))))
-    (lambda (&rest args) (funcall mf args nil))))
-
-(defun eval-method-redefinition (form)
-  "Evaluate a DEFMETHOD FORM that replaces an existing method on purpose.
-SBCL warns on every such redefinition; here it is the intended effect, so
-only that warning is muffled."
-  (handler-bind ((sb-kernel:redefinition-with-defmethod #'muffle-warning))
-    (eval form)))
-
-(defun method-lambda-list (mp args)
-  "ARGS paired with MP's specializer class names, for a DEFMETHOD."
-  (mapcar #'list args (method-patch-specializer-names mp)))
-
-(defun method-shim-form (ps mp)
-  "A DEFMETHOD routing MP's method on the task's pinned route. Method shims
-note anomalies from new code but never fall back to old code."
-  (let ((args (arg-names (length (method-patch-specializer-names mp))))
-        (new (method-patch-new-fn mp))
-        (old (old-method-callable mp)))
-    `(defmethod ,(method-patch-gf-name mp) ,(method-lambda-list mp args)
-       (if (eq (task-route-for ,ps) :new)
-           (call-new-noting-anomalies ,ps (lambda () (funcall ,new ,@args)))
-           (funcall ,old ,@args)))))
-
-(defun promoted-method-form (mp)
-  "A DEFMETHOD whose body is MP's new code, installed at promotion."
-  (let ((args (arg-names (length (method-patch-specializer-names mp)))))
-    `(defmethod ,(method-patch-gf-name mp) ,(method-lambda-list mp args)
-       (funcall ,(method-patch-new-fn mp) ,@args))))
-
-(defun install-method-shims (ps)
-  (dolist (mp (patch-set-method-patches ps))
-    (setf (method-patch-shim-method mp)
-          (eval-method-redefinition (method-shim-form ps mp)))))
-
-(defun remove-method-shims (ps &key (world :old))
-  "Replace method shims with one world: :old for rollback, :new for promotion.
-Adding a method with the shim's qualifiers and specializers replaces the shim
-in one step, so no call finds the generic function without a patched method."
-  (dolist (mp (patch-set-method-patches ps))
-    (ecase world
-      (:old (add-method (fdefinition (method-patch-gf-name mp))
-                        (method-patch-old-method mp)))
-      (:new (eval-method-redefinition (promoted-method-form mp))))
-    (setf (method-patch-shim-method mp) nil)))

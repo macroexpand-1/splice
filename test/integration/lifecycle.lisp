@@ -6,17 +6,6 @@
 (def-suite live-lifecycle :in integration)
 (in-suite live-lifecycle)
 
-(defun escaped-error (thunk)
-  "The error THUNK lets escape, or :NONE when it returns."
-  (handler-case (progn (funcall thunk) :none)
-    (error (e) e)))
-
-(defun freezing-handler (ps seen)
-  "A handler that records its condition in the cons SEEN and freezes PS."
-  (lambda (c)
-    (push c (car seen))
-    (splice:freeze ps "operator handler" :operator "unit-tests")))
-
 ;;; ---------------------------------------------------------------------
 ;;; Operator handlers re-entering the lifecycle
 
@@ -93,22 +82,6 @@
 ;;; promote. The outcomes go through DRIVE-OUTCOMES, so the ramp passes on
 ;;; its budgets rather than on how fast this machine runs a multiply.
 
-(defun shipping-cost (weight-kg)
-  (* 4 weight-kg))
-
-(defun declare-flat-rate-shipping ()
-  "Declare and register FLAT-RATE-SHIPPING, and return the set."
-  (splice:defpatch-set flat-rate-shipping
-      (:description "Flat rate for parcels under 2 kg"
-       :ramp '(50 100)
-       :min-effect 3d0)
-    (:function shipping-cost
-     (lambda (weight-kg)
-       (if (< weight-kg 2) 5 (* 4 weight-kg))))
-    (:contract never-negative
-     :check (lambda () (<= 0 (funcall (splice:new 'shipping-cost) 1)))))
-  (splice:find-patch-set 'flat-rate-shipping))
-
 (test a-declared-set-ramps-and-promotes
   (let ((ps (declare-flat-rate-shipping)))
     (unwind-protect
@@ -128,20 +101,6 @@
 
 ;;; ---------------------------------------------------------------------
 ;;; :SPRT-STEP entries
-
-(defun trail-and-steps (name audit-steps-p)
-  "Drive a healthy set NAME through its canary with :SPRT-STEP entries on
-when AUDIT-STEPS-P. Returns its state trail and how many steps it logged"
-  (with-audit-log (path)
-    (with-installed-set (ps (healthy-probe-set name))
-      (let ((splice::*audit-sprt-steps* audit-steps-p))
-        (drive-outcomes ps (lambda () (not (splice::canary-stage-p
-                                            (splice:patch-set-state ps))))))
-      (splice:wait-for-state ps '(:promoted) :timeout 15)
-      (join-lifecycle-threads ps)
-      (values (state-trail ps)
-              (count :sprt-step (log-entries path)
-                     :key (lambda (entry) (getf entry :event)))))))
 
 (test sprt-step-entries-leave-the-lifecycle-alone
   (multiple-value-bind (plain plain-steps) (trail-and-steps 'steps-off nil)
@@ -190,11 +149,6 @@ when AUDIT-STEPS-P. Returns its state trail and how many steps it logged"
 ;;; ---------------------------------------------------------------------
 ;;; A task that fails before its body runs
 
-(defun run-sampled-task ()
-  "Run one probe task whose id is sampled, so it writes a :task-sample entry"
-  (splice:with-task (:id splice::*task-sample-every*)
-    (funcall 'lifecycle-probe 1)))
-
 (test a-refused-sample-audit-releases-its-pins
   "A sampled task whose audit write is refused leaves no pin counted and
 reports no observation"
@@ -216,16 +170,6 @@ reports no observation"
 ;;; A :TASK-SAMPLE entry carries enough to re-derive the task's route
 ;;; offline. Twenty sampled tasks leave the control arm far short of the 30
 ;;; samples the latency test needs, so the stage can only be canarying.
-
-(defun sampled-routes-match-the-draw-p (entry)
-  "True when every canary pin in the :TASK-SAMPLE ENTRY took the route the
-deterministic draw gives its task"
-  (every (lambda (pin)
-           (eq (getf pin :route)
-               (splice::draw-route (getf entry :task) (getf pin :patch-set)
-                                   (getf pin :fraction))))
-         (remove-if-not (lambda (pin) (splice::canary-stage-p (getf pin :state)))
-                        (getf entry :pins))))
 
 (test a-task-sample-records-the-route-the-draw-gives
   (with-audit-log (path)
@@ -249,29 +193,6 @@ deterministic draw gives its task"
 ;;; ---------------------------------------------------------------------
 ;;; What a task's latency counts
 
-(defun old-routed-task-id (ps)
-  "First task id that draws :old on PS at every stage below 100"
-  (loop for id from 1
-        when (= 99 (splice::routing-draw id (splice:patch-set-name ps)))
-          return id))
-
-(defun last-control-latency (ps)
-  "The latency of PS's most recent control observation"
-  (let ((ring (splice::patch-set-control-ring ps)))
-    (aref (splice::control-ring-latencies ring)
-          (mod (1- (splice::control-ring-head ring))
-               (splice::control-ring-size ring)))))
-
-(defun hold-set-lock-after (ps signal held seconds)
-  "Start a thread that waits on SIGNAL, takes PS's lock, signals HELD and
-keeps the lock for SECONDS. Returns the thread"
-  (sb-thread:make-thread
-   (lambda ()
-     (sb-thread:wait-on-semaphore signal)
-     (splice::with-set-lock (ps)
-       (sb-thread:signal-semaphore held)
-       (sleep seconds)))))
-
 (test a-task-latency-leaves-out-the-wait-to-release
   "A task whose pins wait on the set lock reports only its body's time"
   (with-installed-set (ps (healthy-probe-set 'lock-wait))
@@ -283,3 +204,28 @@ keeps the lock for SECONDS. Returns the thread"
         (sb-thread:wait-on-semaphore lock-held))
       (sb-thread:join-thread holder)
       (is (< (last-control-latency ps) 100)))))
+
+;;; ---------------------------------------------------------------------
+;;; Sealing on its own
+
+(test a-promoted-set-seals-itself-when-its-window-ends
+  (let* ((set (sealing-probe-set 'self-sealing))
+         (straggler (make-instance 'live-migrant :dollars 20)))
+    (with-installed-set (ps set)
+      (is (eq :promoting (splice:promote ps :operator "integration-tests")))
+      (is (eq :promoted (splice:wait-for-state ps '(:promoted) :timeout 15)))
+      (join-lifecycle-threads ps)
+      (is (eq :sealed (wait-for-seal ps 10)))
+      (is (= 0 (splice:migration-journal-count 'self-sealing)))
+      (is (eql 2000 (slot-value straggler 'cents))))))
+
+(test automatic-sealing-waits-out-a-canary
+  (with-installed-set (ps (sealing-probe-set 'patient-sealer))
+    (with-installed-set (canary (healthy-probe-set 'blocking-canary))
+      (is (eq :promoting (splice:promote ps :operator "integration-tests")))
+      (is (eq :promoted (splice:wait-for-state ps '(:promoted) :timeout 15)))
+      (join-lifecycle-threads ps)
+      (sleep 2.5)
+      (is-false (splice::patch-set-sealed ps))
+      (roll-back-for-cleanup canary)
+      (is (eq :sealed (wait-for-seal ps 10))))))

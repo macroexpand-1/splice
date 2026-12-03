@@ -19,6 +19,9 @@ already recorded, so an error unwinding through nested shims counts once.
   "CLOCK_MONOTONIC_RAW's id on Darwin and Linux alike. SB-UNIX names only
 CLOCK_MONOTONIC, which ticks in whole microseconds on Darwin")
 
+;;; ---------------------------------------------------------------------
+;;; Drawing and pinning routes
+
 (defun next-task-id ()
   (1+ (sb-ext:atomic-incf (car *task-counter-cell*))))
 
@@ -66,6 +69,9 @@ Asked for Inline since every shim call asks it"
 (defun current-route (set-name)
   (task-route-for (resolve-patch-set set-name)))
 
+;;; ---------------------------------------------------------------------
+;;; Anomalies and fallback
+
 (defun note-anomaly (ps condition)
   "Record an error from :new-routed code, once per task per set. Storage
 conditions and migration failures arm the hard trigger. It audits and arms
@@ -110,6 +116,9 @@ Fallback counts against :NEW only"
     (or (eq outcome :failure)
         (and (eq route :new) (fell-back-p ps)))))
 
+;;; ---------------------------------------------------------------------
+;;; Timing and sampling
+
 (defun monotonic-ns ()
   "Nanoseconds on the raw monotonic clock. GET-INTERNAL-REAL-TIME ticks in
 microseconds, coarser than a fast task"
@@ -138,6 +147,9 @@ offline. Returns :sampled or :skipped"
           :route route
           :fraction (patch-set-current-fraction ps)
           :state (patch-set-state ps))))
+
+;;; ---------------------------------------------------------------------
+;;; Running a task
 
 (defun pin-active-sets (task-id)
   "Pin TASK-ID on every active canary set, adding each pin to *TASK-EPOCHS*

@@ -1,4 +1,5 @@
-;;;; fixtures.lisp: the integration suite's root suite and live-set fixtures.
+;;;; fixtures.lisp: the integration suite's root suite and every fixture its
+;;;; tests share. Test files hold only suites and tests.
 ;;;;
 ;;;;   sbcl --non-interactive --eval '(require :asdf)' \
 ;;;;        --eval '(asdf:load-asd (truename "splice.asd"))' \
@@ -39,6 +40,9 @@ a promotion thread. A 4x smallest effect keeps the budget near 360."
           (splice::patch-set-runtime-contract-interval ps) 0)
     ps))
 
+;;; ---------------------------------------------------------------------
+;;; Installing and retiring
+
 (defun join-lifecycle-threads (ps)
   "Wait for PS's rollback and promotion threads, if any are running."
   (let ((names (list (format nil "splice-rollback-~a" (splice:patch-set-name ps))
@@ -71,6 +75,9 @@ retire it whatever happened."
                             ,@body)
        (retire ,var))))
 
+;;; ---------------------------------------------------------------------
+;;; Real tasks
+
 (defun drive-tasks (done-p &key (limit 2000))
   "Run probe tasks until DONE-P returns true or LIMIT tasks have run."
   (loop for id from 1 to limit
@@ -96,3 +103,165 @@ route its id draws, until DONE-P returns true."
   (loop for id from 1 to limit
         until (funcall done-p)
         do (splice:report-outcome ps (splice::pin-route ps id) nil 1d0)))
+
+;;; ---------------------------------------------------------------------
+;;; Operator handlers
+
+(defun escaped-error (thunk)
+  "The error THUNK lets escape, or :NONE when it returns."
+  (handler-case (progn (funcall thunk) :none)
+    (error (e) e)))
+
+(defun freezing-handler (ps seen)
+  "A handler that records its condition in the cons SEEN and freezes PS."
+  (lambda (c)
+    (push c (car seen))
+    (splice:freeze ps "operator handler" :operator "unit-tests")))
+
+(defun choosing (restart seen)
+  "Handler that pushes the decision onto (car SEEN) and invokes RESTART."
+  (lambda (c)
+    (push c (car seen))
+    (funcall restart c)))
+
+(defun canary-ended-p (ps)
+  (lambda () (not (splice::canary-stage-p (splice:patch-set-state ps)))))
+
+(defun timeout-probe-set (name)
+  "Healthy set whose first outcome times the stage out."
+  (let ((ps (healthy-probe-set name)))
+    (setf (splice::patch-set-stage-limit ps) 1)
+    ps))
+
+;;; ---------------------------------------------------------------------
+;;; A declared set
+;;; DEFPATCH-SET as a user writes it, over SHIPPING-COST.
+
+(defun shipping-cost (weight-kg)
+  (* 4 weight-kg))
+
+(defun declare-flat-rate-shipping ()
+  "Declare and register FLAT-RATE-SHIPPING, and return the set."
+  (splice:defpatch-set flat-rate-shipping
+      (:description "Flat rate for parcels under 2 kg"
+       :ramp '(50 100)
+       :min-effect 3d0)
+    (:function shipping-cost
+     (lambda (weight-kg)
+       (if (< weight-kg 2) 5 (* 4 weight-kg))))
+    (:contract never-negative
+     :check (lambda () (<= 0 (funcall (splice:new 'shipping-cost) 1)))))
+  (splice:find-patch-set 'flat-rate-shipping))
+
+;;; ---------------------------------------------------------------------
+;;; Audit and sampling
+
+(defun trail-and-steps (name audit-steps-p)
+  "Drive a healthy set NAME through its canary with :SPRT-STEP entries on
+when AUDIT-STEPS-P. Returns its state trail and how many steps it logged"
+  (with-audit-log (path)
+    (with-installed-set (ps (healthy-probe-set name))
+      (let ((splice::*audit-sprt-steps* audit-steps-p))
+        (drive-outcomes ps (lambda () (not (splice::canary-stage-p
+                                            (splice:patch-set-state ps))))))
+      (splice:wait-for-state ps '(:promoted) :timeout 15)
+      (join-lifecycle-threads ps)
+      (values (state-trail ps)
+              (count :sprt-step (log-entries path)
+                     :key (lambda (entry) (getf entry :event)))))))
+
+(defun run-sampled-task ()
+  "Run one probe task whose id is sampled, so it writes a :task-sample entry"
+  (splice:with-task (:id splice::*task-sample-every*)
+    (funcall 'lifecycle-probe 1)))
+
+(defun sampled-routes-match-the-draw-p (entry)
+  "True when every canary pin in the :TASK-SAMPLE ENTRY took the route the
+deterministic draw gives its task"
+  (every (lambda (pin)
+           (eq (getf pin :route)
+               (splice::draw-route (getf entry :task) (getf pin :patch-set)
+                                   (getf pin :fraction))))
+         (remove-if-not (lambda (pin) (splice::canary-stage-p (getf pin :state)))
+                        (getf entry :pins))))
+
+;;; ---------------------------------------------------------------------
+;;; Task latency
+
+(defun old-routed-task-id (ps)
+  "First task id that draws :old on PS at every stage below 100"
+  (loop for id from 1
+        when (= 99 (splice::routing-draw id (splice:patch-set-name ps)))
+          return id))
+
+(defun last-control-latency (ps)
+  "The latency of PS's most recent control observation"
+  (let ((ring (splice::patch-set-control-ring ps)))
+    (aref (splice::control-ring-latencies ring)
+          (mod (1- (splice::control-ring-head ring))
+               (splice::control-ring-size ring)))))
+
+(defun hold-set-lock-after (ps signal held seconds)
+  "Start a thread that waits on SIGNAL, takes PS's lock, signals HELD and
+keeps the lock for SECONDS. Returns the thread"
+  (sb-thread:make-thread
+   (lambda ()
+     (sb-thread:wait-on-semaphore signal)
+     (splice::with-set-lock (ps)
+       (sb-thread:signal-semaphore held)
+       (sleep seconds)))))
+
+;;; ---------------------------------------------------------------------
+;;; A live cluster
+;;; The test wire it runs over is in unit/cluster-fixtures.lisp.
+
+(defun drive-probe-task (cluster-member id)
+  "Run one task over PROTOCOL-PROBE while CLUSTER-MEMBER's set canaries
+sending its health every tenth task, otherwise wait a moment"
+  (let ((ps (splice/cluster::member-patch-set cluster-member)))
+    (if (and ps (splice::canary-stage-p (splice:patch-set-state ps)))
+        (progn
+          (splice:with-task (:id id :swallow-errors t)
+            (funcall 'protocol-probe id))
+          (when (zerop (mod id 10))
+            (splice/cluster:member-send-health cluster-member)))
+        (sleep 0.01))))
+
+;;; ---------------------------------------------------------------------
+;;; Sealing on its own
+;;; A class-only set on LIVE-MIGRANT, promoted by hand, with a one-second
+;;; retention window.
+
+(defparameter *live-migrant-slots*
+  '((dollars :initarg :dollars)
+    (status :initarg :status :initform :new))
+  "LIVE-MIGRANT's original direct slots.")
+
+(defun reset-live-migrant ()
+  (sb-mop:ensure-class 'live-migrant
+                       :direct-superclasses '(standard-object)
+                       :direct-slots (mapcar #'splice::canonicalize-slot-spec
+                                             *live-migrant-slots*)))
+
+(defun dollars-to-cents-live (instance old-values)
+  (setf (slot-value instance 'cents) (* 100 (getf old-values 'dollars 0))))
+
+(defun sealing-probe-set (name)
+  "A set that moves LIVE-MIGRANT from dollars to cents and seals itself one
+second after promotion. Resets the class first."
+  (reset-live-migrant)
+  (splice::make-patch-set
+   :name name :ramp '(100) :retention-seconds 1
+   :class-patches (list (splice::make-class-patch
+                         :class-name 'live-migrant
+                         :add-slots '((cents :initform 0)) :drop-slots '(dollars)
+                         :migrate-forward #'dollars-to-cents-live))))
+
+(defun wait-for-seal (ps timeout)
+  "Poll until PS is sealed and holds no class entry. Returns :SEALED or :TIMEOUT."
+  (loop repeat (* 20 timeout)
+        when (and (splice::patch-set-sealed ps)
+                  (not (splice::class-patches-held-p ps)))
+          return :sealed
+        do (sleep 0.05)
+        finally (return :timeout)))

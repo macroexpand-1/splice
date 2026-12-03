@@ -7,37 +7,6 @@
 (in-suite patch)
 
 ;;; ---------------------------------------------------------------------
-;;; Probe functions
-;;; Functions for the patch sets below to replace. Each test registers its
-;;; sets under its own names and drops them afterwards.
-
-(defun probe-one (x) x)
-(defun probe-two (a b) (list a b))
-(defun probe-keyed (x &key verbose) (list x verbose))
-
-(defclass shim-probe () ())
-(defgeneric shim-probe-answer (x))
-(defmethod shim-probe-answer ((x shim-probe)) :old)
-
-(defun method-patch-set (set-name gf-name specializer-names)
-  "An unregistered patch set replacing GF-NAME's method on SPECIALIZER-NAMES"
-  (splice::make-patch-set
-   :name set-name
-   :ramp '(50)
-   :method-patches (list (splice::make-method-patch
-                          :gf-name gf-name
-                          :specializer-names specializer-names
-                          :new-fn (lambda (x) (declare (ignore x)) :new)
-                          :new-source (list gf-name :new)
-                          :new-source-hash (splice:sha256-hex (string gf-name))))))
-
-(defun unreadable-probe ()
-  "A two-argument function whose lambda list (debug 0) leaves unrecorded"
-  (compile nil '(lambda (a b)
-                 (declare (optimize (debug 0)))
-                 (list a b))))
-
-;;; ---------------------------------------------------------------------
 ;;; Declaration
 
 (test parse-call-shape
@@ -118,11 +87,6 @@
                                    (declare (optimize (debug 0)))
                                    (list a k)))))))
 
-(test an-unreadable-lambda-list-gets-a-variadic-shim
-  (is (eq :variadic (splice::fixed-arity :unknown)))
-  (is (eq :variadic (splice::fixed-arity '(a &optional b))))
-  (is (= 2 (splice::fixed-arity '(a b)))))
-
 (test lambda-list-of-reads-through-a-trace
   (unwind-protect
        (progn
@@ -132,9 +96,6 @@
 
 ;;; ---------------------------------------------------------------------
 ;;; Registration's static checks
-
-(defun register-veto (ps)
-  (veto-of (lambda () (splice:register-patch-set ps))))
 
 (test a-compatible-patch-registers
   (with-patch-set-names (arity-ok)
@@ -205,21 +166,6 @@
       (setf (splice:patch-set-state live) :rolled-back)
       (is (eq :no-veto (register-veto (fn-patch-set 'same-name 'probe-one
                                                     (lambda (x) x))))))))
-
-(test removing-method-shims-swaps-the-old-method-back-in-one-step
-  (with-patch-set-names (shim-swap)
-    (let ((ps (method-patch-set 'shim-swap 'shim-probe-answer '(shim-probe)))
-          (gf #'shim-probe-answer))
-      (splice:register-patch-set ps)
-      (splice::install-method-shims ps)
-      (is (= 1 (length (sb-mop:generic-function-methods gf))))
-      (is (equal '((shim-probe-answer (shim-probe))) (splice::unrestored-parts ps)))
-      (splice::remove-method-shims ps :world :old)
-      (is (null (splice::unrestored-parts ps)))
-      (is (= 1 (length (sb-mop:generic-function-methods gf))))
-      (is (eq :old (shim-probe-answer (make-instance 'shim-probe))))
-      (is (null (splice::method-patch-shim-method
-                 (first (splice::patch-set-method-patches ps))))))))
 
 (test a-ramp-that-falls-is-vetoed-at-registration
   (with-patch-set-names (falling-ramp)
@@ -298,11 +244,6 @@
          (splice::*contract-context* (fn-patch-set 'new-probe 'probe-one new-fn)))
     (is (eq new-fn (splice:new 'probe-one)))
     (signals error (splice:new 'probe-two))))
-
-(defun registered-with-contracts (name &rest contracts)
-  (let ((ps (fn-patch-set name 'probe-one (lambda (x) x) :contracts contracts)))
-    (splice:register-patch-set ps)
-    ps))
 
 (test passing-contracts-return-pass
   (with-patch-set-names (contracts-pass)

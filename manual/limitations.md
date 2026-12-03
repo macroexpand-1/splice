@@ -27,12 +27,12 @@ Most items link to the chapter that covers the area.
   So an `:around`, `:before`, or `:after` method can't be patched.
 - **`call-next-method` fails on the old route.**
   The old method is called with no next methods, so an old method that calls `call-next-method` signals.
-  The internal `old-method-callable` in `src/patch.lisp` does this.
+  The internal `old-method-callable` in `src/shims.lisp` does this.
 - **Method shims never fall back.**
   Paired fallback covers function shims only.
   An error in a new method is noted as an anomaly and keeps unwinding.
-- **One in-flight set per function.**
-  A set that patches a function another unfinished set already patches is vetoed at registration.
+- **One in-flight set per function or class.**
+  A set that patches a function or class another unfinished set already patches is vetoed at registration.
 - **Unreadable lambda lists are vetoed.**
   The arity check needs both lambda lists.
   A function whose lambda list SBCL can't report (as `(debug 0)` code may be) can't be patched.
@@ -45,16 +45,16 @@ Most items link to the chapter that covers the area.
 
 ## Class Migration
 
-- **Subclasses are not migrated.**
-  Migration hooks look up the instance's exact class name.
-  A subclass instance inherits the new slots but gets no forward or backward migration.
-  Registration does not refuse such a class.
+- **Classes with subclasses can't be patched.**
+  Migration hooks look up the instance's exact class name, so a subclass instance would get no forward or backward migration.
+  Registration vetoes a class clause whose class has direct subclasses.
+  A subclass defined after registration is not caught.
 - **The shape changes for every instance at once.**
   The whole class takes the union shape at install, and the final shape at promotion.
   Only behavior is canaried; old-routed and new-routed tasks see the same slots.
-- **Rollback restores the journal.**
-  A journaled instance gets back the old-slot values snapshotted at its forward migration.
-  So writes to those slots after migration are lost, and added slots are dropped.
+- **Rollback undoes only what the forward function wrote.**
+  A journaled old slot goes back to its value from before forward migration only while it still holds what the forward function left.
+  A slot written during the canary keeps that write, and added slots are dropped.
   See [Class Migration](class-migration.md).
 
 ## Tasks and Routing
