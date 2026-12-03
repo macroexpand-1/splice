@@ -83,9 +83,14 @@ latency test."
 
 (defun fix-latency-threshold (ps canary-stage)
   "Fix the stage's latency threshold at the control p95 and build its
-two-sample test, once the null ring has enough samples. Returns :fixed or
-:unscored."
-  (let ((p95 (control-latency-quantile (patch-set-null-ring ps) 0.95)))
+two-sample test, once the null ring is full. The threshold holds for the
+whole stage, so it waits for the sample *NULL-RING-SIZE* was sized for: from
+30 samples, a p95 rests on one or two of them, and a single pause right
+after install set it 1000 times too high, which blinded the stage's latency
+test. Returns :fixed or :unscored."
+  (let* ((ring (patch-set-null-ring ps))
+         (p95 (control-latency-quantile ring 0.95
+                                        :min-samples (control-ring-size ring))))
     (cond ((eq p95 :too-few-samples) :unscored)
           (t (setf (canary-stage-latency-threshold canary-stage) p95
                    (canary-stage-latency-test canary-stage)

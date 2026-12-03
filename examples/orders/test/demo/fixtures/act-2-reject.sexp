@@ -1,4 +1,4 @@
-(:version 1
+(:version 3
  :seq 96
  :elapsed-ms 13840
  :audit-seq 2391
@@ -14,7 +14,7 @@
  :canary-born (:old 912 :new 47)
  :threads ((:name "demo-session" :pins ())
            (:name "splice-rollback-CURRENCY-MIGRATION" :pins ()))
- :sprt (:stage 0 :trimmed nil :upper 5.2983174 :budget 9004
+ :sprt (:stage 0 :trimmed nil :upper 5.2983174 :budget 9004 :first-ms 3973709382366
         :errors ((1 . -0.020223137) (2 . -0.040446274) (3 . -0.060669407) (4 . 2.983853) (5 . 2.96363)
                  (6 . 2.9434068) (7 . 2.9231837) (8 . 2.9029605) (9 . 2.8827374) (10 . 5.92726)
                  (11 . 5.907037) (12 . 5.8868136) (13 . 8.931336) (14 . 8.911113) (15 . 8.89089)
@@ -35,4 +35,16 @@
                (36 . -4.0041227) (37 . -4.1153483) (38 . -4.226574) (39 . -4.3377995) (40 . -4.4490256)
                (41 . -4.560251) (42 . -4.671477) (43 . -4.7827024) (44 . -4.893928) (45 . -5.0051537)
                (46 . -5.1163793)))
+ :stage (:fraction 5 :budget 9004 :observations 50 :scored 50
+         :errors (:signal :errors :kind :two-sample :hits 13 :misses 0 :null-share 0.05
+                  :log-odds 38.830536 :log-reject 5.2983174)
+         :latency (:threshold-ms 3.4 :signal :latency :kind :two-sample :hits 0 :misses 46
+                   :null-share 0.05 :log-odds -5.1163793 :log-reject 5.2983174))
+ :passed ()
+ :rollback (:cause :sprt-reject
+            :test (:n 4 :signal :errors :kind :two-sample :hits 1 :misses 0 :null-share 0.05
+                   :log-odds 5.6 :log-reject 5.2983174)
+            :decided-ms 3973709382403
+            :restored :pending)
+ :anomaly (:count 13 :cause "latent fault: discount table corrupt for code VIP")
  :faults ())

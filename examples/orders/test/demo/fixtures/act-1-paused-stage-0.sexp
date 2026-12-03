@@ -1,4 +1,4 @@
-(:version 1
+(:version 3
  :seq 0
  :elapsed-ms 99
  :audit-seq 9
@@ -15,7 +15,14 @@
  :threads ((:name "orders-worker-0" :pins ())
            (:name "orders-worker-1" :pins ())
            (:name "orders-worker-2" :pins ()))
- :sprt (:stage 0 :trimmed nil :upper 5.2983174 :budget 9004
+ :sprt (:stage 0 :trimmed nil :upper 5.2983174 :budget 9004 :first-ms :none
         :errors ()
         :slow ())
+ :stage (:fraction 5 :budget 9004 :observations 0 :scored 0
+         :errors (:signal :errors :kind :two-sample :hits 0 :misses 0 :null-share 0.05
+                  :log-odds 0.0 :log-reject 5.2983174)
+         :latency :unscored)
+ :passed ()
+ :rollback :none
+ :anomaly :none
  :faults ())

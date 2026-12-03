@@ -1,4 +1,4 @@
-(:version 1
+(:version 3
  :seq 103
  :elapsed-ms 10839
  :audit-seq 3587
@@ -13,7 +13,7 @@
  :orders #(:migrated :migrated :migrated :migrated :pending :migrated :migrated :migrated :migrated :pending :migrated :pending)
  :canary-born (:old 0 :new 0)
  :threads ()
- :sprt (:stage 2 :trimmed nil :upper 5.2983174 :budget 9136
+ :sprt (:stage 2 :trimmed nil :upper 5.2983174 :budget 9136 :first-ms :none
         :errors ((1 . -0.020223137) (2 . -0.040446274) (3 . -0.06066941) (4 . -0.08089255) (5 . -0.10111569)
                  (6 . -0.12133882) (7 . -0.14156196) (8 . -0.1617851) (9 . -0.18200824) (10 . -0.20223138)
                  (11 . -0.2224545) (12 . -0.24267764) (13 . -0.26290077) (14 . -0.2831239) (15 . -0.30334705)
@@ -74,4 +74,20 @@
                (136 . -15.126686) (137 . -15.237912) (138 . -15.349137) (139 . -15.460363) (140 . -15.5715885)
                (141 . -15.682815) (142 . -15.79404) (143 . -15.905266) (144 . -16.01649) (145 . -16.127718)
                (146 . -16.238943) (147 . -16.350168) (148 . -16.461393)))
+ :stage (:fraction 100 :budget 9120 :observations 9120 :scored 9120
+         :errors (:signal :errors :kind :one-sample :hits 0 :misses 9120 :null-share 0.001
+                  :log-odds -3.2 :log-reject 5.2983174)
+         :latency :untested)
+ :passed ((:fraction 5 :budget 9004 :observations 9010 :scored 9006
+           :errors (:signal :errors :kind :two-sample :hits 0 :misses 0 :null-share 0.05
+                    :log-odds 0.0 :log-reject 5.2983174)
+           :latency (:threshold-ms 3.4 :signal :latency :kind :two-sample :hits 21 :misses 470
+                     :null-share 0.05 :log-odds -2.1 :log-reject 5.2983174))
+          (:fraction 25 :budget 11870 :observations 11870 :scored 11870
+           :errors (:signal :errors :kind :two-sample :hits 0 :misses 0 :null-share 0.25
+                    :log-odds 0.0 :log-reject 5.2983174)
+           :latency (:threshold-ms 3.5 :signal :latency :kind :two-sample :hits 80 :misses 1950
+                     :null-share 0.25 :log-odds -86.97973 :log-reject 5.2983174)))
+ :rollback :none
+ :anomaly :none
  :faults ())
