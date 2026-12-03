@@ -226,3 +226,42 @@ sending its health every tenth task, otherwise wait a moment"
           (when (zerop (mod id 10))
             (splice/cluster:member-send-health cluster-member)))
         (sleep 0.01))))
+
+;;; ---------------------------------------------------------------------
+;;; Sealing on its own
+;;; A class-only set on LIVE-MIGRANT, promoted by hand, with a one-second
+;;; retention window.
+
+(defparameter *live-migrant-slots*
+  '((dollars :initarg :dollars)
+    (status :initarg :status :initform :new))
+  "LIVE-MIGRANT's original direct slots.")
+
+(defun reset-live-migrant ()
+  (sb-mop:ensure-class 'live-migrant
+                       :direct-superclasses '(standard-object)
+                       :direct-slots (mapcar #'splice::canonicalize-slot-spec
+                                             *live-migrant-slots*)))
+
+(defun dollars-to-cents-live (instance old-values)
+  (setf (slot-value instance 'cents) (* 100 (getf old-values 'dollars 0))))
+
+(defun sealing-probe-set (name)
+  "A set that moves LIVE-MIGRANT from dollars to cents and seals itself one
+second after promotion. Resets the class first."
+  (reset-live-migrant)
+  (splice::make-patch-set
+   :name name :ramp '(100) :retention-seconds 1
+   :class-patches (list (splice::make-class-patch
+                         :class-name 'live-migrant
+                         :add-slots '((cents :initform 0)) :drop-slots '(dollars)
+                         :migrate-forward #'dollars-to-cents-live))))
+
+(defun wait-for-seal (ps timeout)
+  "Poll until PS is sealed and holds no class entry. Returns :SEALED or :TIMEOUT."
+  (loop repeat (* 20 timeout)
+        when (and (splice::patch-set-sealed ps)
+                  (not (splice::class-patches-held-p ps)))
+          return :sealed
+        do (sleep 0.05)
+        finally (return :timeout)))

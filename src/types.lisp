@@ -67,9 +67,9 @@
   (history '())                  ; (state . timestamp) transitions, newest first
   (freeze-reason nil)
   (last-reversal-report :not-rolled-back) ; reversal counts from the last rollback
-  (sealed nil)
-  (retention-seconds 3600)
-  (seal-timer :none))               ; journal released; rollback no longer offered
+  (sealed nil)                      ; journal released; rollback no longer offered
+  (retention-seconds 3600)          ; how long after promotion before sealing runs on its own
+  (seal-timer :none))               ; the armed seal timer or :none
 
 (defvar *patch-sets* (make-hash-table :test #'eq #+sbcl :synchronized #+sbcl t)
   "Registry of every patch set this image has seen, terminal states included.")

@@ -101,8 +101,8 @@ UPDATE-INSTANCE-FOR-REDEFINED-CLASS and INITIALIZE-INSTANCE")
 (defun ledger-named (set-name class-name)
   "Ledger for SET-NAME and CLASS-NAME or :NONE"
   (with-migration-lock
-      (gethash (ledger-key set-name class-name)
-               (migration-state-ledgers *migration-state*) :none)))
+    (gethash (ledger-key set-name class-name)
+             (migration-state-ledgers *migration-state*) :none)))
 
 (defun ledger-of (ps cp)
   "PS's ledger for CP's class or :NONE"
@@ -113,18 +113,18 @@ UPDATE-INSTANCE-FOR-REDEFINED-CLASS and INITIALIZE-INSTANCE")
   (let ((ledger (make-class-ledger :set-name (patch-set-name ps)
                                    :class-name (class-patch-class-name cp))))
     (with-migration-lock
-        (setf (gethash (ledger-key (patch-set-name ps) (class-patch-class-name cp))
-                       (migration-state-ledgers *migration-state*))
-              ledger))
+      (setf (gethash (ledger-key (patch-set-name ps) (class-patch-class-name cp))
+                     (migration-state-ledgers *migration-state*))
+            ledger))
     ledger))
 
 (defun close-ledger (ledger)
   "Drop LEDGER from state and empty its tables (releasing everything)
 Returns how many journal records it held"
   (with-migration-lock
-      (remhash (ledger-key (class-ledger-set-name ledger)
-                           (class-ledger-class-name ledger))
-               (migration-state-ledgers *migration-state*))
+    (remhash (ledger-key (class-ledger-set-name ledger)
+                         (class-ledger-class-name ledger))
+             (migration-state-ledgers *migration-state*))
     (prog1 (hash-table-count (class-ledger-journal ledger))
       (clrhash (class-ledger-journal ledger))
       (clrhash (class-ledger-births ledger))
@@ -132,17 +132,17 @@ Returns how many journal records it held"
 
 (defun release-births (ledger)
   (with-migration-lock
-      (clrhash (class-ledger-births ledger))))
+    (clrhash (class-ledger-births ledger))))
 
 (defun ledger-instances (ledger)
-  "Every instance LEDGER journed or saw born. Unique"
+  "Every instance LEDGER journaled or saw born. Unique"
   (with-migration-lock
-      (let ((journal (class-ledger-journal ledger)))
-        (append (loop for instance being the hash-keys of journal
-                      collect instance)
-                (loop for instance being the hash-keys of (class-ledger-births ledger)
-                      unless (nth-value 1 (gethash instance journal))
-                        collect instance)))))
+    (let ((journal (class-ledger-journal ledger)))
+      (append (loop for instance being the hash-keys of journal
+                    collect instance)
+              (loop for instance being the hash-keys of (class-ledger-births ledger)
+                    unless (nth-value 1 (gethash instance journal))
+                      collect instance)))))
 
 (defun entry-for-class (class-name)
   "Migration entry for CLASS-NAME or :UNTRACKED"
@@ -192,10 +192,10 @@ error it signaled."
 (defun journal-forward (entry instance before after)
   "Record INSTANCE's old-slot states in ENTRY's ledger. Returns the seq."
   (with-migration-lock
-      (let ((seq (incf (migration-state-journal-seq *migration-state*))))
-        (setf (gethash instance (class-ledger-journal (migration-entry-ledger entry)))
-              (make-journal-record :seq seq :before before :after after))
-        seq)))
+    (let ((seq (incf (migration-state-journal-seq *migration-state*))))
+      (setf (gethash instance (class-ledger-journal (migration-entry-ledger entry)))
+            (make-journal-record :seq seq :before before :after after))
+      seq)))
 
 (defun entry-audit-fields (entry)
   (list :patch-set (class-ledger-set-name (migration-entry-ledger entry))
@@ -233,7 +233,7 @@ see it."
 
 (defun straggler-state (instance name property-list)
   "Old slot NAME's state from before promotion. The live slot keeps it,
-otherwise its discarded"
+otherwise its discarded value"
   (if (slot-exists-p instance name)
       (slot-state instance name)
       (multiple-value-bind (indicator value tail)
@@ -268,7 +268,7 @@ when it fails, otherwise :MIGRATED"
     :migrated))
 
 (defun finish-promoted (entry instance property-list)
-  "Migrate straggler INSTANCE forward if its the original layout. :MIGRATED
+  "Migrate straggler INSTANCE forward if it's on the original layout. :MIGRATED
 Otherwise it must have migrated during the canary and nothing is logged per instance.
 Returns :FINALIZED"
   (if (eq :untouched (instance-history (migration-entry-ledger entry) instance))
@@ -296,12 +296,12 @@ signals MIGRATION-FAILURE. Returns :MIGRATED."
   "What LEDGER knows of INSTANCE: :JOURNALED, :NEW-BORN, :OLD-BORN or
 :UNTOUCHED."
   (with-migration-lock
-      (if (nth-value 1 (gethash instance (class-ledger-journal ledger)))
-          :journaled
-          (ecase (gethash instance (class-ledger-births ledger) :unborn)
-            (:new :new-born)
-            (:old :old-born)
-            (:unborn :untouched)))))
+    (if (nth-value 1 (gethash instance (class-ledger-journal ledger)))
+        :journaled
+        (ecase (gethash instance (class-ledger-births ledger) :unborn)
+          (:new :new-born)
+          (:old :old-born)
+          (:unborn :untouched)))))
 
 (defun undo-slot (instance before after)
   "Put one old slot back to BEFORE while it still holds AFTER, the state
@@ -317,7 +317,7 @@ changed it, or :KEPT when something wrote it since."
   "Undo what :migrate-forward wrote to INSTANCE's old slots. Returns the
 reversal."
   (let ((record (with-migration-lock
-                    (gethash instance (class-ledger-journal ledger)))))
+                  (gethash instance (class-ledger-journal ledger)))))
     (make-reversal :kind :journal-exact
                    :slots-undone (count :undone
                                         (mapcar (lambda (before after)
@@ -348,16 +348,16 @@ author's code makes it a :FAILED one."
   "Record INSTANCE's REVERSAL in ENTRY's ledger. A recorded failure stays,
 so a later retry that succeeds cannot hide it. Returns the reversal kept."
   (with-migration-lock
-      (let ((outcomes (class-ledger-outcomes (migration-entry-ledger entry))))
-        (if (eq :failed (reversal-kind (gethash instance outcomes
-                                                (make-reversal :kind :untouched))))
-            (gethash instance outcomes)
-            (setf (gethash instance outcomes) reversal)))))
+    (let ((outcomes (class-ledger-outcomes (migration-entry-ledger entry))))
+      (if (eq :failed (reversal-kind (gethash instance outcomes
+                                              (make-reversal :kind :untouched))))
+          (gethash instance outcomes)
+          (setf (gethash instance outcomes) reversal)))))
 
 (defun journal-seq-of (entry instance)
   (with-migration-lock
-      (journal-record-seq (gethash instance (class-ledger-journal
-                                             (migration-entry-ledger entry))))))
+    (journal-record-seq (gethash instance (class-ledger-journal
+                                           (migration-entry-ledger entry))))))
 
 (defun audit-journal-exact (entry instance reversal)
   (apply #'audit :instance-migration :direction :backward :mode :journal-exact
@@ -410,8 +410,8 @@ reversal."
   (when (eq :forward (migration-entry-phase entry))
     (let ((route (task-route-for (migration-entry-patch-set entry))))
       (with-migration-lock
-          (setf (gethash instance (class-ledger-births (migration-entry-ledger entry)))
-                route)))))
+        (setf (gethash instance (class-ledger-births (migration-entry-ledger entry)))
+              route)))))
 
 ;;; Track canary-born instances, which never pass through forward migration.
 (defmethod initialize-instance :after ((instance standard-object)
@@ -452,8 +452,8 @@ it is not raised here. Returns :TOUCHED or :RECORDED."
 
 (defun ledger-reversals (ledger)
   (with-migration-lock
-      (loop for reversal being the hash-values of (class-ledger-outcomes ledger)
-            collect reversal)))
+    (loop for reversal being the hash-values of (class-ledger-outcomes ledger)
+          collect reversal)))
 
 (defun reversal-counts (ledger)
   "LEDGER's reversals counted by kind, with the slots they undid."
@@ -511,25 +511,15 @@ The births are released."
                         :dropped (class-patch-drop-slots cp)
                         :finalized (length instances))))
 
-(defun seal-class-journal (ps)
-  "Close PS's ledgers; rollback is no longer offered. Returns how many journal
-records were released."
-  (let ((released (loop for cp in (patch-set-class-patches ps)
-                        for ledger = (ledger-of ps cp)
-                        unless (eq ledger :none)
-                          sum (close-ledger ledger))))
-    (audit :journal-expired :patch-set (patch-set-name ps) :released released)
-    released))
-
 ;;; ---------------------------------------------------------------------
 ;;; Queries
 
 (defun migration-journal-count (&optional (set-name :all))
   "Journal records held for SET-NAME, or for every set."
   (with-migration-lock
-      (loop for ledger being the hash-values of (migration-state-ledgers *migration-state*)
-            when (or (eq set-name :all) (eq set-name (class-ledger-set-name ledger)))
-              sum (hash-table-count (class-ledger-journal ledger)))))
+    (loop for ledger being the hash-values of (migration-state-ledgers *migration-state*)
+          when (or (eq set-name :all) (eq set-name (class-ledger-set-name ledger)))
+            sum (hash-table-count (class-ledger-journal ledger)))))
 
 (defun held-entry (ps cp)
   "PS's migration entry for CP's class or :NONE"
@@ -542,3 +532,55 @@ records were released."
   "True if any of PS's classes still has PS's migration entry"
   (some (lambda (cp) (migration-entry-p (held-entry ps cp)))
         (patch-set-class-patches ps)))
+
+(defun layout-pending-p (instance)
+  "True while INSTANCE waits for a class update. Reads layout, not slots"
+  (not (null (sb-kernel:layout-invalid (sb-kernel:layout-of instance)))))
+
+(defun pending-object-p (object class prototype)
+  "True when OBJECT is an instance of CLASS (other than its PROTOTYPE) still
+waiting for a class update"
+  (and (eq class (class-of object))
+       (not (eq object prototype))
+       (layout-pending-p object)))
+
+(defun pending-instances (class-name)
+  "Every instance of CLASS-NAME in the heap waiting for an update (except prototype)"
+  (let* ((class (find-class class-name))
+         (prototype (progn (sb-mop:finalize-inheritance class)
+                           (sb-mop:class-prototype class))))
+    (sb-vm:list-allocated-objects :all
+                                  :type sb-vm:instance-widetag
+                                  :test (lambda (object)
+                                          (pending-object-p object class prototype)))))
+
+(defun touch-straggler (instance)
+  "Touch INSTANCE so it migrates now. :MIGRATED or :FAILED"
+  (handler-case (progn (touch-instance instance) :migrated)
+    (migration-failure () :failed)))
+
+(defun seal-class-patch (ps cp)
+  "Migrate every straggler of CP's class left in the heap and release PS's ledger.
+Retire the entry unless a straggler failed. Returns the counts"
+  (let* ((start (monotonic-ns))
+         (stragglers (pending-instances (class-patch-class-name cp)))
+         (failed (count :failed (mapcar #'touch-straggler stragglers)))
+         (counts (list :class (class-patch-class-name cp)
+                       :stragglers (length stragglers) :failed failed
+                       :pause-ms (round (elapsed-ms start))
+                       :released (let ((ledger (ledger-of ps cp)))
+                                   (if (eq ledger :none) 0 (close-ledger ledger))))))
+    (let ((entry (held-entry ps cp)))
+      (when (and (zerop failed) (migration-entry-p entry))
+        (retire-entry entry)))
+    (apply #'audit :class-sealed :patch-set (patch-set-name ps) counts)
+    counts))
+
+(defun seal-class-patches (ps)
+  "Seal each of PS's class patches. Return their counts"
+  (let ((counts (mapcar (lambda (cp) (seal-class-patch ps cp))
+                        (patch-set-class-patches ps))))
+    (audit :journal-expired :patch-set (patch-set-name ps)
+                            :released (reduce #'+ counts
+                                              :key (lambda (c) (getf c :released))))
+    counts))

@@ -204,3 +204,28 @@ reports no observation"
         (sb-thread:wait-on-semaphore lock-held))
       (sb-thread:join-thread holder)
       (is (< (last-control-latency ps) 100)))))
+
+;;; ---------------------------------------------------------------------
+;;; Sealing on its own
+
+(test a-promoted-set-seals-itself-when-its-window-ends
+  (let* ((set (sealing-probe-set 'self-sealing))
+         (straggler (make-instance 'live-migrant :dollars 20)))
+    (with-installed-set (ps set)
+      (is (eq :promoting (splice:promote ps :operator "integration-tests")))
+      (is (eq :promoted (splice:wait-for-state ps '(:promoted) :timeout 15)))
+      (join-lifecycle-threads ps)
+      (is (eq :sealed (wait-for-seal ps 10)))
+      (is (= 0 (splice:migration-journal-count 'self-sealing)))
+      (is (eql 2000 (slot-value straggler 'cents))))))
+
+(test automatic-sealing-waits-out-a-canary
+  (with-installed-set (ps (sealing-probe-set 'patient-sealer))
+    (with-installed-set (canary (healthy-probe-set 'blocking-canary))
+      (is (eq :promoting (splice:promote ps :operator "integration-tests")))
+      (is (eq :promoted (splice:wait-for-state ps '(:promoted) :timeout 15)))
+      (join-lifecycle-threads ps)
+      (sleep 2.5)
+      (is-false (splice::patch-set-sealed ps))
+      (roll-back-for-cleanup canary)
+      (is (eq :sealed (wait-for-seal ps 10))))))

@@ -12,4 +12,4 @@ Other material written here about how the system works (guides, explainers, walk
 
 | File | Shows |
 |---|---|
-| | |
+| `naming.md` | How parameters, accessors, lookups, predicates, and functions are named in `src/` |

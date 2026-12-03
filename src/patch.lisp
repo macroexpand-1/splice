@@ -303,12 +303,22 @@ method for rollback."
             (format nil  "~a adds ~a, an existing slot it does not drop"
                     (class-patch-class-name cp) (slot-spec-name clash))))))
 
+(defun check-class-unheld (ps cp)
+  "Veto PS when another set's migration entry still holds CP's class"
+  (let ((entry (entry-for-class (class-patch-class-name cp))))
+    (when (migration-entry-p entry)
+      (veto ps :class-held
+            (format nil "class ~a is held by set ~a until it is sealed"
+                    (class-patch-class-name cp)
+                    (patch-set-name (migration-entry-patch-set entry)))))))
+
 (defun capture-old-class (ps cp)
-  "Check CP's class can be patched. If it can, record its current setup for rollback
+  "Check CP's class can be patched. Record its current setup for rollback
 and its added slots (canonicalized)"
   (unless (find-class (class-patch-class-name cp) nil)
     (veto ps :static-missing
           (format nil "class ~a does not exist" (class-patch-class-name cp))))
+  (check-class-unheld ps cp)
   (check-no-subclasses ps cp)
   (multiple-value-bind (slots supers)
       (capture-class-shape (class-patch-class-name cp))

@@ -120,7 +120,7 @@
     (is (eq :abandoned (splice::complete-promotion ps)))
     (is (eq :frozen (splice:patch-set-state ps)))))
 
-;;; Promotion swaps only after the :old pins drain (decision 0008). A bare
+;;; Promotion swaps only after the :old pins drain. A bare
 ;;; set has no shims, so these exercise the drain and the claim alone.
 
 (test a-drain-timeout-freezes-instead-of-swapping

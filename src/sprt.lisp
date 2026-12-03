@@ -1,5 +1,5 @@
 ;;;; sprt.lisp: the canary's mixture sequential test, and the control ring
-;;;; One test per (patch-set stage signal), decision 0014. It looks only for
+;;;; One test per (patch-set stage signal). It looks only for
 ;;;; harm: events (failures, or latency above the control p95) coming from
 ;;;; the new arm more often than the traffic split predicts.
 ;;;; Lindon and Malek, "Anytime-Valid Inference for Multinomial Count Data"
