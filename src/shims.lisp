@@ -112,10 +112,24 @@ range or can't be read"
 ;;; ---------------------------------------------------------------------
 ;;; Method shims
 
-(defun old-method-callable (mp)
-  "A function that invokes the captured old method's body."
-  (let ((mf (sb-mop:method-function (method-patch-old-method mp))))
-    (lambda (&rest args) (funcall mf args nil))))
+(defun call-old-method (mp args)
+  "Run MP's captured old method on ARGS with its real next methods, so an old
+method that calls CALL-NEXT-METHOD reaches the method it always did"
+  (funcall (sb-mop:method-function (method-patch-old-method mp))
+           args
+           (next-methods-after-shim mp args)))
+
+(defun next-methods-after-shim (mp args)
+  "The primary methods applicable to ARGS that come after MP's shim, most specific first.
+The shim stands where the old method stood, with its specializers and no qualifiers,
+so these are the old method's next methods. Found by specializers rather than by the
+shim object, which isn't recorded until its DEFMETHOD returns"
+  (let ((primaries (remove-if #'method-qualifiers
+                              (compute-applicable-methods
+                               (fdefinition (method-patch-gf-name mp)) args)))
+        (specializers (sb-mop:method-specializers (method-patch-old-method mp))))
+    (rest (member specializers primaries
+                  :key #'sb-mop:method-specializers :test #'equal))))
 
 (defun eval-method-redefinition (form)
   "Evaluate a DEFMETHOD FORM that replaces an existing method on purpose.
@@ -132,12 +146,11 @@ only that warning is muffled."
   "A DEFMETHOD routing MP's method on the task's pinned route. Method shims
 note anomalies from new code but never fall back to old code."
   (let ((args (arg-names (length (method-patch-specializer-names mp))))
-        (new (method-patch-new-fn mp))
-        (old (old-method-callable mp)))
+        (new (method-patch-new-fn mp)))
     `(defmethod ,(method-patch-gf-name mp) ,(method-lambda-list mp args)
        (if (eq (task-route-for ,ps) :new)
            (call-new-noting-anomalies ,ps (lambda () (funcall ,new ,@args)))
-           (funcall ,old ,@args)))))
+           (call-old-method ,mp (list ,@args))))))
 
 (defun promoted-method-form (mp)
   "A DEFMETHOD whose body is MP's new code, installed at promotion."

@@ -2,6 +2,14 @@
 
 (in-package #:splice-orders/demo)
 
+(defstruct act-recording
+  (act nil :read-only t)
+  (first-path nil :read-only t)         ; part 1's path, which later parts are named after
+  (part nil :read-only t)               ; counts from 1; each sampler run writes its own part
+  (recorder nil :read-only t)
+  ;; mutable, written only by the sampler thread
+  (phase :recording))                   ; :recording, :last-frame or :ended
+
 (defvar *gate* (make-gate)
   "The presenter gate the current act's pace function + held task
 wait on")
@@ -13,7 +21,7 @@ wait on")
   "Demo-session thread of the current or last act")
 
 (defvar *recorder* nil
-  "The open recording as (:path :sink :close) or NIL between recordings")
+  "The open act-recording or NIL")
 
 (defun act-settings (act)
   "Everything that differs between acts. Act 1's drain gives time to explain
@@ -78,12 +86,51 @@ Returns the session-result, or :crashed when the session signaled"
 
 (defun start-recording (act)
   "Open a fresh recording for ACT and keep it in *recorder*. Returns its path"
-  (let* ((settings (act-settings act))
-         (path (recording-path act (getf settings :seed))))
-    (multiple-value-bind (sink close)
-        (make-recorder path (recording-header act settings *demo-log-path*))
-      (setf *recorder* (list :path path :sink sink :close close))
-      path)))
+  (let ((path (recording-path act (getf (act-settings act) :seed))))
+    (open-recording act path path 1 nil)))
+
+(defun resume-recording ()
+  "Close the open recording's current part and open the next one, so a new sampler
+run never shares a file with the last. Returns the new part's path or :none"
+  (if *recorder*
+      (let* ((act-recording *recorder*)
+             (first-path (act-recording-first-path act-recording))
+             (part (1+ (act-recording-part act-recording))))
+        (close-recording)
+        (open-recording (act-recording-act act-recording) first-path
+                        (part-path first-path part) part (act-recording-path act-recording)))
+      :none))
+
+(defun open-recording (act first-path path part resumes)
+  "Open PATH as PART of ACT's recording that began at FIRST-PATH and keep it in *recorder*.
+Returns PATH"
+  (let ((header (recording-header act (act-settings act) *demo-log-path* part resumes)))
+    (setf *recorder* (make-act-recording :act act :first-path first-path :part part
+                                         :recorder (make-recorder path header)))
+    path))
+
+(defun act-recording-path (act-recording)
+  "The path of the part ACT-RECORDING is writing"
+  (recorder-path (act-recording-recorder act-recording)))
+
+(defun next-recording-phase (phase outcome)
+  "The phase after writing one frame in PHASE while the act's outcome is OUTCOME.
+:recording while the act runs, then :last-frame for one more frame, then :ended.
+The extra frame is sampled after the outcome changed, so it shows how the act ended"
+  (ecase phase
+    (:recording (if (eq outcome :running) :recording :last-frame))
+    (:last-frame :ended)
+    (:ended :ended)))
+
+(defmethod take-snapshot ((act-recording act-recording) snapshot)
+  "Record SNAPSHOT until the frame after the act's end is written. Returns the next phase.
+Only the sampler thread calls it, so the phase has one owner"
+  (let ((phase (act-recording-phase act-recording)))
+    (if (eq phase :ended)
+        :ended
+        (progn (record-snapshot (act-recording-recorder act-recording) snapshot)
+               (setf (act-recording-phase act-recording)
+                     (next-recording-phase phase *act-outcome*))))))
 
 (defun stop-recording ()
   "Stop the sampler and close the (open) recording. Return its path.
@@ -94,17 +141,18 @@ join and may still write"
       (close-recording)))
 
 (defun close-recording ()
+  "Close the open recording. Returns its path or :none"
   (if *recorder*
-      (let ((path (getf *recorder* :path)))
-        (funcall (getf *recorder* :close))
+      (let ((path (act-recording-path *recorder*)))
+        (close-recorder (act-recording-recorder *recorder*))
         (setf *recorder* nil)
         path)
       :none))
 
 (defun act-sinks (sinks)
-  "SINKS, with the open recording's sink in front (if there is one)"
+  "SINKS, with the open recording in front (if there is one)"
   (if *recorder*
-      (cons (getf *recorder* :sink) sinks)
+      (cons *recorder* sinks)
       sinks))
 
 (defun reset-between-acts ()
@@ -165,8 +213,9 @@ Returns :joined, :not-joined or :not-running"
   (+ (getf (act-settings act) :drain) 30))
 
 (defun restart-sampler (sinks)
-  "Stop the player + samplelr, then sample again into the open recording and SINKS.
+  "Stop the player + samplelr, then sample again into SINKS and the open recording's next part.
 Returns what start-sampler returns or :player-stuck / :sampler-stuck"
   (cond ((eq :not-joined (stop-player)) :player-stuck)
         ((eq :not-joined (stop-sampler)) :sampler-stuck)
-        (t (start-sampler (act-sinks sinks)))))
+        (t (resume-recording)
+           (start-sampler (act-sinks sinks)))))

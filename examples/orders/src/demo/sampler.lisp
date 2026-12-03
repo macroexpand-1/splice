@@ -246,9 +246,16 @@ Things like a registry race or a class mid-redefinition"
       (next-snapshot previous (read-session session (frame-cursor previous session) faults))
     (error (e) (fault-string "frame skipped" e))))
 
+(defgeneric take-snapshot (sink snapshot)
+  (:documentation "Hand SNAPSHOT to SINK. A sink is a function of the snapshot or a struct
+with its own method: the recorder in record.lisp, the act's recording in driver.lisp"))
+
+(defmethod take-snapshot ((sink function) snapshot)
+  (funcall sink snapshot))
+
 (defun call-sink (sink snapshot)
   "Hand SNAPSHOT to SINK. Returns :OK or a fault string when SINK signals"
-  (handler-case (progn (funcall sink snapshot) :ok)
+  (handler-case (progn (take-snapshot sink snapshot) :ok)
     (error (e) (fault-string "sink failed" e))))
 
 (defun call-sinks (sinks snapshot)

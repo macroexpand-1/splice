@@ -198,7 +198,7 @@ The [Primer](manual/primer.md) walks through it.
 ## Main Limitations
 
 - SBCL only; splice relies on SBCL internals for shims, class changes, and fsync.
-- A method patch can't replace a method on a generic function with `&optional`, `&key`, or `&rest` arguments, and can't carry qualifiers such as `:around`.
+- A method patch can't replace a method on a generic function with `&optional`, `&key`, or `&rest` arguments, or with a method combination other than the standard one, and can't carry qualifiers such as `:around`.
 - A class patch migrates instances of the named class only, so registration vetoes a class that has subclasses.
 - Call sites that are inlined, block-compiled, or inside `flet` and `labels` bypass the shims.
 - Promotion changes the image, not your source files.

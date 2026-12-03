@@ -155,6 +155,18 @@ observations go by. Returns the verdict."
 (defgeneric shim-probe-answer (x))
 (defmethod shim-probe-answer ((x shim-probe)) :old)
 
+;;; The old method calls CALL-NEXT-METHOD, and an :AROUND method wraps it
+(defclass next-probe-base () ())
+(defclass next-probe (next-probe-base) ())
+(defgeneric next-probe-answer (x))
+(defmethod next-probe-answer ((x next-probe-base)) :base)
+(defmethod next-probe-answer ((x next-probe)) (list :old (next-method-p) (call-next-method)))
+(defmethod next-probe-answer :around ((x next-probe)) (list :around (call-next-method)))
+
+(defgeneric progn-probe-answer (x)
+  (:method-combination progn))
+(defmethod progn-probe-answer progn ((x shim-probe)) :one)
+
 (defun unreadable-probe ()
   "A two-argument function whose lambda list (debug 0) leaves unrecorded"
   (compile nil '(lambda (a b)

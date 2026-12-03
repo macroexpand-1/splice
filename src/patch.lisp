@@ -262,12 +262,21 @@ call OLD accepts, or :COVERS"
            (format nil "no class ~{~a~^, ~}" missing-classes))
           (t :present))))
 
+(defun standard-combination-p (generic-function)
+  "True when GENERIC-FUNCTION uses the standard method combination with no options"
+  (eq (sb-mop:generic-function-method-combination generic-function)
+      sb-pcl::*standard-method-combination*))
+
 (defun capture-old-method (ps mp)
   "Check MP's generic function, classes and method exist, then record the
 method for rollback."
   (let ((missing (method-patch-missing mp)))
     (unless (eq missing :present)
       (veto ps :static-missing missing)))
+  (unless (standard-combination-p (fdefinition (method-patch-gf-name mp)))
+    (veto ps :static-method-combination
+          (format nil "~a does not use the standard method combination, so the old ~
+method's next methods are not defined" (method-patch-gf-name mp))))
   (let ((method (find-old-method mp)))
     (when (eq method :no-method)
       (veto ps :static-missing

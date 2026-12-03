@@ -25,9 +25,9 @@ Most items link to the chapter that covers the area.
 - **No method qualifiers.**
   A method clause names a generic function and specializers only.
   So an `:around`, `:before`, or `:after` method can't be patched.
-- **`call-next-method` fails on the old route.**
-  The old method is called with no next methods, so an old method that calls `call-next-method` signals.
-  The internal `old-method-callable` in `src/shims.lisp` does this.
+- **Standard method combination only.**
+  A method patch on a generic function with any other method combination is vetoed at registration.
+  The old route passes the old method its real next methods, the primary methods that follow it for the call's arguments, and only the standard combination defines that order.
 - **Method shims never fall back.**
   Paired fallback covers function shims only.
   An error in a new method is noted as an anomaly and keeps unwinding.

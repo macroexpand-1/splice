@@ -31,10 +31,12 @@ jobs:
               sudo sh install.sh
           # Arch tracks current SBCL, matching local development. The version
           # floats with Arch; the SBCL version step records which one ran.
-          # The container runs as root, so no sudo.
+          # The container runs as root, so no sudo. CLOG's dependencies load
+          # libsqlite3 and libssl, which the base image may not have; the
+          # Ubuntu runner image has both.
           - name: sbcl-current-arch
             container: archlinux:latest
-            install: pacman -Syu --noconfirm sbcl
+            install: pacman -Syu --noconfirm sbcl sqlite openssl
     name: checks (${{ matrix.name }})
     runs-on: ubuntu-24.04
     container: ${{ matrix.container }}
@@ -68,6 +70,20 @@ jobs:
           e34a3355ca15c2e0ed84160046c2b16680a7e8b164d67d5a049656786af6c84f  trivial-backtrace-20230214-git.tgz
           EOF
           for archive in *.tgz; do tar -xzf "$archive"; done
+
+      # CLOG and its dependencies, for the demo's CLOG suite. CLOG pulls in
+      # about thirty libraries, so this installs Quicklisp pinned to one dist
+      # rather than fetching each tarball; Quicklisp checks every archive
+      # against the dist's own checksums. The init file loads Quicklisp in
+      # every SBCL the checks start, as it does in local development.
+      - name: Fetch CLOG
+        run: |
+          curl -fsSLO https://beta.quicklisp.org/quicklisp.lisp
+          echo "4a7a5c2aebe0716417047854267397e24a44d0cce096127411e9ce9ccfeb2c17  quicklisp.lisp" | sha256sum -c
+          sbcl --non-interactive --load quicklisp.lisp \
+            --eval '(quicklisp-quickstart:install :dist-url "http://beta.quicklisp.org/dist/quicklisp/2026-11-29/distinfo.txt")' \
+            --eval '(ql:quickload :clog)'
+          printf '%s\n' '(load (merge-pathnames "quicklisp/setup.lisp" (user-homedir-pathname)))' >> ~/.sbclrc
 
       # Every suite and the demo, each in a fresh SBCL. The pre-push hook runs
       # the same file, so the list lives there.

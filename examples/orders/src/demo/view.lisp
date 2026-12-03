@@ -78,8 +78,10 @@
 ;;; ---------------------------------------------------------------------
 ;;; Frames
 
-(defun send-frame (body scripts)
-  "Send SCRIPTS to BODY as a websocket message"
+(defgeneric send-frame (page scripts)
+  (:documentation "Send SCRIPTS to PAGE as one message"))
+
+(defmethod send-frame ((body clog:clog-obj) scripts)
   (clog:with-connection-cache (body)
     (dolist (script scripts)
       (clog:js-execute body script))))
@@ -106,12 +108,32 @@ RENDER runs here, so its error fails only this page. :sent or :failed"
 ;;; Server
 
 (defun start-view (&key (port 8417))
-  "Serve demo on 127.0.0.1:PORT"
-  (setf clog-connection:*break-on-error* nil)
-  (clog:initialize #'on-new-window :host "127.0.0.1" :port port))
+  "Serve demo on 127.0.0.1:PORT. Returns :started, :already-running, or :port-busy
+when something else holds PORT"
+  (cond ((clog:is-running-p) :already-running)
+        ((not (port-free-p port)) :port-busy)
+        (t (setf clog-connection:*break-on-error* nil)
+           (clog:initialize #'on-new-window :host "127.0.0.1" :port port)
+           :started)))
+
+(defun port-free-p (port)
+  "True when 127.0.0.1:PORT can be bound. Checked before clog:initialize, which marks
+CLOG running before it binds and binds on a thread the caller can't see fail"
+  (let ((socket (make-instance 'sb-bsd-sockets:inet-socket :type :stream :protocol :tcp)))
+    (setf (sb-bsd-sockets:sockopt-reuse-address socket) t)
+    (unwind-protect
+         (handler-case (progn (sb-bsd-sockets:socket-bind socket #(127 0 0 1) port) t)
+           (sb-bsd-sockets:address-in-use-error () nil))
+      (sb-bsd-sockets:socket-close socket))))
 
 (defun stop-view ()
-  (clog:shutdown))
+  "Stop the sampler and the player, then CLOG. Returns :stopped, :not-running, or
+:sampler-stuck / :player-stuck when a frame source didn't stop"
+  (let ((stopped (stop-frame-sources)))
+    (cond ((not (eq :stopped stopped)) stopped)
+          ((not (clog:is-running-p)) :not-running)
+          (t (clog:shutdown)
+             :stopped))))
 
 (defun stop-frame-sources ()
   "Stop the sampler + player and wait. :stopped, or :sampler-stuck / :player-stuck

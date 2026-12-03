@@ -51,6 +51,7 @@
     (unwind-protect
          (let ((straggler (sb-thread:make-thread #'d::await-release :name "orders-straggler")))
            (is (eq :session-running (d:reset-between-acts)))
+           (await-waiters d:*gate* :release-held 1)
            (d:open-gate d:*gate* :release-held)
            (sb-thread:join-thread straggler)
            (is (eq :reset (d:reset-between-acts))))
@@ -78,12 +79,68 @@
       (when path (uiop:delete-file-if-exists path))
       (setf d::*recorder* old))))
 
+(test a-recording-stops-one-frame-after-its-act-ends
+  (let ((outcome d:*act-outcome*)
+        (path (temp-recording-path))
+        (frame (load-fixture "act-1-canary-25")))
+    (unwind-protect
+         (let ((act-recording (d::make-act-recording
+                               :act 1 :first-path path :part 1
+                               :recorder (d:make-recorder path (test-header)))))
+           (setf d:*act-outcome* :running)
+           (dotimes (i 3)
+             (is (eq :recording (d:take-snapshot act-recording frame))))
+           (setf d:*act-outcome* :finished)
+           (is (eq :last-frame (d:take-snapshot act-recording frame)))
+           (is (eq :ended (d:take-snapshot act-recording frame)))
+           (is (eq :ended (d:take-snapshot act-recording frame)))
+           (d:close-recorder (d::act-recording-recorder act-recording))
+           (is (= 5 (length (nth-value 2 (d:load-recording path :commit nil))))))
+      (setf d:*act-outcome* outcome)
+      (uiop:delete-file-if-exists path))))
+
+(test a-crashed-act-also-ends-its-recording
+  (is (eq :last-frame (d::next-recording-phase :recording "act crashed: SIMPLE-ERROR")))
+  (is (eq :recording (d::next-recording-phase :recording :running)))
+  (is (eq :ended (d::next-recording-phase :last-frame :running)))
+  (is (eq :ended (d::next-recording-phase :ended :running))))
+
+(defun recording-header-at (path)
+  (with-open-file (in path) (d:read-snapshot in)))
+
+(test a-restarted-sampler-writes-a-new-part
+  (let ((old d::*recorder*)
+        (paths '()))
+    (setf d::*recorder* nil)
+    (unwind-protect
+         (let ((first-path (d:start-recording 2)))
+           (push first-path paths)
+           (d:restart-sampler '())
+           (push (d::act-recording-path d::*recorder*) paths)
+           (d:restart-sampler '())
+           (let ((third-path (d::act-recording-path d::*recorder*)))
+             (push third-path paths)
+             (is (equal third-path (d:stop-recording)))
+             (is (= 3 (length (remove-duplicates paths :test #'equal))))
+             (is (equal (format nil "~a-part-3" (pathname-name first-path))
+                        (pathname-name third-path)))
+             (is (eql 1 (getf (recording-header-at first-path) :part)))
+             (is (null (getf (recording-header-at first-path) :resumes)))
+             (is (eql 3 (getf (recording-header-at third-path) :part)))
+             (is (equal (namestring (second paths))
+                        (getf (recording-header-at third-path) :resumes)))))
+      (d:stop-sampler)
+      (d::close-recording)
+      (mapc #'uiop:delete-file-if-exists paths)
+      (setf d::*recorder* old))))
+
 (test gate-read-late
   (let ((old d:*gate*))
     (unwind-protect
          (progn
            (setf d:*gate* (d:make-gate))
            (let ((waiter (sb-thread:make-thread (lambda () (d::stage-pace 0)))))
+             (await-waiters d:*gate* :next-stage 1)
              (d:open-gate d:*gate* :next-stage)
              (is (eq :next-stage (sb-thread:join-thread waiter :timeout 2 :default :timed-out)))))
       (setf d:*gate* old))))
@@ -120,8 +177,7 @@
   (with-demo-log (path)
     (declare (ignore path))
     (d:reset-between-acts)
-    (dotimes (i 3) (d:open-gate d:*gate* :next-stage))
-    (d:open-gate d:*gate* :release-held)
+    (d:release-gate d:*gate*)
     ;; act 1's code is healthy, but its 5% and 25% stages test wall-clock
     ;; latency, which rejects a healthy canary some of the time. Unattended
     ;; means the act settles on its own, either way.
