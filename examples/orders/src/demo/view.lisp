@@ -14,6 +14,7 @@
 (defstruct (deck (:constructor make-deck (beats log-path)))
   (beats nil :read-only t)
   (log-path nil :read-only t)
+  (lock (sb-thread:make-mutex :name "deck") :read-only t)
   ;; mutable
   (at 0)                                ; the beat on screen
   (playing nil))                        ; the recording the player has loaded, or NIL
@@ -231,14 +232,21 @@ the status of the first recording that didn't load"
 
 (defun step-deck (direction)
   "Move the deck one beat in DIRECTION, :forward or :back. Returns :shown or :no-deck"
-  (if *deck*
-      (let* ((beats (deck-beats *deck*))
-             (from (deck-at *deck*))
-             (to (d:step-index beats from direction)))
-        (setf (deck-at *deck*) to)
-        (carry-out (d:beat-action beats from to))
-        :shown)
-      :no-deck))
+  (let ((deck *deck*))
+    (if deck
+        (progn (carry-out (take-step deck direction))
+               :shown)
+        :no-deck)))
+
+(defun take-step (deck direction)
+  "Move DECK's beat one step in DIRECTION and return the action that shows the move.
+Each key press runs on its own CLOG thread, so the read and the write share one lock"
+  (sb-thread:with-mutex ((deck-lock deck))
+    (let* ((beats (deck-beats deck))
+           (from (deck-at deck))
+           (to (d:step-index beats from direction)))
+      (setf (deck-at deck) to)
+      (d:beat-action beats from to))))
 
 (defun show-beat-again ()
   "Show the deck's current beat from its start, for a page that just opened"
