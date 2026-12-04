@@ -8,10 +8,15 @@
 
 (defparameter *palette*
   '(:bg "#f2f1ec" :card "#ffffff" :line "#e2e0d8"
-    :ink "#16181d" :muted "#686c75" :faint "#b8bbc2"
+    :ink "#16181d" :muted "#5d616a" :faint "#b8bbc2"
     :old "#9ba1aa" :new "#1d5bd6"
-    :reject "#cf3a2f" :accept "#1f8a4c" :hold "#b4690e")
+    :reject "#c8352a" :accept "#1a7d44" :hold "#a95f0b")
   "Every color the page uses, by role. Injected into the page CSS as --role.")
+
+(defvar *pricing-example*)              ; bound under "Opening", once PRICE-BOTH-WAYS exists
+
+(defparameter *odds-cap* 1000000
+  "Odds past this show as more than it: past a million to one the digits stop meaning anything")
 
 (defun color (key)
   "A CSS reference to palette entry KEY."
@@ -21,117 +26,133 @@
 ;;; Page skeleton
 
 (defun page-css ()
-  (format nil ":root{~{--~(~a~):~a;~}}~a~a~a~a~a" *palette*
-          (base-css) (header-css) (card-css) (panel-css) (chain-css)))
+  (format nil ":root{~{--~(~a~):~a;~}}~a~a~a~a~a~a" *palette*
+          (base-css) (header-css) (card-css) (tile-css) (panel-css) (chain-css)))
 
 (defun base-css ()
   ":root{--sans:-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI','Helvetica Neue',Arial,sans-serif;
 --mono:'SF Mono',ui-monospace,Menlo,Consolas,monospace}
-html{font-size:clamp(14px,1.1vw,24px)}
-body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);line-height:1.4;
+html{font-size:clamp(15px,1.2vw,26px)}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);line-height:1.35;
 font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
 [hidden]{display:none!important}
 .app{display:flex;flex-direction:column;height:100vh}
-button{font:inherit;font-size:1rem;font-weight:600;border-radius:.6rem;padding:.7rem 1.3rem;cursor:pointer;
+button{font:inherit;font-size:1.05rem;font-weight:700;border-radius:.6rem;padding:.7rem 1.4rem;cursor:pointer;
 border:1px solid var(--ink);background:var(--ink);color:var(--card)}
 button.hold{background:var(--hold);border-color:var(--hold)}
 button.quiet{background:var(--card);color:var(--ink);border-color:var(--line)}
 button:disabled{background:var(--card);border-color:var(--line);color:var(--faint);cursor:default}
-kbd{font-family:var(--mono);font-size:.75rem;font-weight:500;margin-left:.6rem;padding:.1rem .4rem;
-border:1px solid currentColor;border-radius:.3rem;opacity:.7}
+#next{display:none}
 ")
 
 (defun header-css ()
   ".top{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:2.5rem;
-padding:1.2rem 1.75rem;background:var(--card);border-bottom:1px solid var(--line)}
+padding:1rem 1.75rem;background:var(--card);border-bottom:1px solid var(--line)}
 .story{display:flex;list-style:none;margin:0;padding:0 1.75rem;background:var(--card);border-bottom:1px solid var(--line)}
-.chapter{flex:1;display:flex;align-items:center;gap:.65rem;padding:.75rem 0 .65rem;margin-bottom:-1px;
-border-bottom:3px solid transparent;font-size:1rem;font-weight:600;color:var(--faint)}
+.chapter{flex:1;display:flex;align-items:center;gap:.65rem;padding:.65rem 0 .55rem;margin-bottom:-1px;
+border-bottom:3px solid transparent;font-size:.95rem;font-weight:600;color:var(--muted)}
 .chapter+.chapter{padding-left:1.25rem}
 .num{flex:none;width:1.5rem;height:1.5rem;border-radius:50%;border:2px solid var(--line);box-sizing:border-box;
 display:grid;place-items:center;font-size:.78rem;font-weight:700}
-.chapter.now{color:var(--ink);border-bottom-color:var(--new)}
+.chapter.now{color:var(--ink);border-bottom-color:var(--ink)}
 .chapter.now .num{border-color:var(--ink)}
-.chapter.past{color:var(--muted)}
 .chapter.past .num{background:var(--muted);border-color:var(--muted);color:var(--card);font-size:0}
 .chapter.past .num::after{content:'\\2713';font-size:.8rem}
-.headline{font-size:2.1rem;font-weight:700;letter-spacing:-.015em;line-height:1.15}
-.detail{font-size:1.05rem;color:var(--muted);margin-top:.25rem;min-height:1.45em}
+.headline{font-size:2.6rem;font-weight:800;letter-spacing:-.02em;line-height:1.1}
+.detail{font-size:1.15rem;color:var(--muted);margin-top:.3rem;min-height:1.4em}
 body[data-tone=hold] .headline{color:var(--hold)}
 body[data-tone=good] .headline{color:var(--accept)}
 body[data-tone=bad] .headline{color:var(--reject)}
 .stepper{display:flex;align-items:center;list-style:none;margin:0;padding:0}
-.step{display:flex;align-items:center;gap:.5rem;font-size:.95rem;font-weight:600;color:var(--faint)}
-.step+.step::before{content:'';width:2rem;height:2px;background:var(--line);margin:0 .6rem}
+.step{display:flex;align-items:center;gap:.5rem;font-size:1.05rem;font-weight:700;color:var(--faint)}
+.step+.step::before{content:'';width:1.6rem;height:2px;background:var(--line);margin:0 .55rem}
 .mark{width:1.55rem;height:1.55rem;border-radius:50%;border:2px solid var(--line);box-sizing:border-box;
 display:grid;place-items:center;font-size:.8rem;color:var(--card);background:var(--card)}
 .step.done{color:var(--ink)}.step.done .mark{background:var(--ink);border-color:var(--ink)}
 .step.done+.step::before{background:var(--ink)}
-.step.current{color:var(--new)}
-.step.current .mark{border-color:var(--new);box-shadow:0 0 0 .3rem color-mix(in srgb,var(--new) 16%,transparent)}
-.step.current .mark::after{content:'';width:.55rem;height:.55rem;border-radius:50%;background:var(--new)}
+.step.current{color:var(--ink)}
+.step.current .mark{border-color:var(--ink);box-shadow:0 0 0 .3rem color-mix(in srgb,var(--ink) 12%,transparent)}
+.step.current .mark::after{content:'';width:.55rem;height:.55rem;border-radius:50%;background:var(--ink)}
 .step.failed{color:var(--reject)}.step.failed .mark{background:var(--reject);border-color:var(--reject)}
 .actions{display:flex;align-items:center;gap:.75rem}
 #controls{display:flex;gap:.75rem}
 .faults{font-size:.9rem;font-weight:600;color:var(--card);background:var(--reject);padding:.35rem .8rem;border-radius:999px}
 .replay{display:flex;gap:1.5rem;align-items:center;padding:.7rem 1.75rem;background:var(--card);
 border-bottom:1px solid var(--line);color:var(--muted)}
-.replay input{flex:1;accent-color:var(--new)}
+.replay input{flex:1;accent-color:var(--ink)}
 ")
 
 (defun card-css ()
-  ".card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:1.1rem 1.35rem;
-display:flex;flex-direction:column;min-width:0;min-height:0;transition:opacity .4s ease,box-shadow .4s ease}
-.card h2{margin:0;font-size:1.15rem;font-weight:700;letter-spacing:-.005em}
-.card .sub{margin:.15rem 0 .9rem;font-size:.9rem;color:var(--muted)}
-#card-lanes .sub{margin-bottom:.6rem}
-body[data-focus~=split] #card-split,body[data-focus~=evidence] #card-evidence,
-body[data-focus~=field] #card-field,body[data-focus~=lanes] #card-lanes{border-color:var(--new);
-box-shadow:0 0 0 2px var(--new),0 .6rem 2rem color-mix(in srgb,var(--ink) 10%,transparent)}
-.legend{display:flex;flex-wrap:wrap;gap:.3rem 1.25rem;font-size:.85rem;color:var(--muted);margin-top:auto;padding-top:.6rem}
-.born{margin-left:auto}
-.key{display:inline-block;width:.75rem;height:.75rem;border-radius:50%;margin-right:.4rem;vertical-align:-.05rem}
-.key.old{background:color-mix(in srgb,var(--old) 45%,var(--card))}.key.new{background:var(--new)}
-.key.stranded{box-sizing:border-box;border:2px solid var(--reject)}
-.stranded-key{display:none}#card-field:has(.dot.stranded) .stranded-key{display:inline}
-.key.code-old{border-radius:3px;background:color-mix(in srgb,var(--old) 30%,var(--card))}
-.key.code-new{border-radius:3px;background:var(--new)}
+  ".card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:1rem 1.35rem;
+display:flex;flex-direction:column;min-width:0;min-height:0;transition:box-shadow .3s ease}
+.card h2{margin:0 0 .6rem;font-size:1rem;font-weight:700;color:var(--muted)}
+body[data-catch=playing] #stepper{visibility:hidden}
+body[data-catch=playing] .panels>.card:not(#card-verdict){display:none}
+body[data-catch=playing] #card-verdict{grid-row:1/-1;justify-content:center;padding:2.5rem 3rem}
+body[data-catch=playing] .tiles{grid-auto-flow:row;grid-template-columns:1fr 1fr;gap:3rem 4rem}
+body[data-catch=playing] .tile+.tile{padding-left:0;border-left:0}
+body[data-catch=playing] .tile-label{font-size:1.3rem}
+body[data-catch=playing] .tile-big{font-size:min(5.5rem,17cqi)}
+body[data-catch=playing] .tile-sub{font-size:1.2rem}
+body:not([data-status]) .panels>.card:not(#card-verdict),body[data-status=idle] .panels>.card:not(#card-verdict){display:none}
+body[data-focus~=field] #card-field,body[data-focus~=lanes] #card-lanes{border-color:var(--ink);
+box-shadow:0 0 0 2px var(--ink)}
+")
+
+(defun tile-css ()
+  ".tiles{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:1.75rem}
+.tile{display:flex;flex-direction:column;min-width:0;container-type:inline-size}
+.tile-big .long{font-size:min(1em,11.5cqi)}
+.tile+.tile{padding-left:1.75rem;border-left:1px solid var(--line)}
+.tile-label{font-size:1rem;font-weight:700;color:var(--muted)}
+.tile-big{font-size:2.9rem;font-weight:800;letter-spacing:-.02em;line-height:1.1;margin:.2rem 0 .25rem;white-space:nowrap}
+.tile-big small{font-size:1rem;font-weight:700;color:var(--muted);letter-spacing:0;margin:0 .7rem 0 .3rem}
+.tile-sub{font-size:1rem;color:var(--muted)}
+.tile.good .tile-big{color:var(--accept)}.tile.bad .tile-big{color:var(--reject)}
+.meter{height:.55rem;border-radius:999px;background:var(--line);overflow:hidden;margin-top:.6rem}
+.meter span{display:block;height:100%;background:var(--ink);border-radius:999px}
+.tile.good .meter span{background:var(--accept)}.tile.bad .meter span{background:var(--reject)}
 ")
 
 (defun panel-css ()
-  ".panels{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);
-grid-template-rows:auto minmax(0,1fr) auto;grid-template-areas:'split evidence' 'field evidence' 'lanes evidence';
-gap:1.1rem;padding:1.1rem 1.75rem 1.5rem;flex:1;min-height:0}
-#card-split{grid-area:split}#card-evidence{grid-area:evidence}#card-field{grid-area:field}#card-lanes{grid-area:lanes}
-.fn{display:grid;grid-template-columns:minmax(8.5rem,auto) minmax(4rem,1fr) minmax(9rem,auto);align-items:center;gap:1rem}
-.fn+.fn{margin-top:.75rem}
-.fn-row{display:contents}
-.fn code{order:1;font-family:var(--mono);font-size:1rem;font-weight:600}
-.fn .bar{order:2}
-.fn-tag{order:3;text-align:right;font-size:.9rem;color:var(--muted)}.fn-tag.bad{color:var(--reject);font-weight:600}
-.bar{height:.8rem;border-radius:999px;background:color-mix(in srgb,var(--old) 30%,var(--card));overflow:hidden}
+  ".panels{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:auto minmax(0,1fr);
+grid-template-areas:'verdict verdict verdict' 'split field lanes';gap:1.1rem;padding:1.1rem 1.75rem 1.5rem;flex:1;min-height:0}
+#card-verdict{grid-area:verdict;padding:1.3rem 1.6rem}#card-split{grid-area:split}
+#card-field{grid-area:field}#card-lanes{grid-area:lanes}
+body[data-status=promoted] .panels,body[data-status=rolled-back] .panels{grid-template-columns:repeat(2,minmax(0,1fr));
+grid-template-areas:'verdict verdict' 'split field'}
+body[data-status=promoted] #card-lanes,body[data-status=rolled-back] #card-lanes{display:none}
+.split-label{font-size:1.6rem;font-weight:800;letter-spacing:-.01em}.split-label.bad{color:var(--reject)}
+.bar{height:1rem;border-radius:999px;background:color-mix(in srgb,var(--old) 30%,var(--card));overflow:hidden;margin:.7rem 0 1rem}
 .bar-new{display:block;height:100%;background:var(--new);border-radius:999px;transition:width .5s ease}
 .bar.foreign{background:repeating-linear-gradient(45deg,var(--reject) 0 6px,var(--card) 6px 12px)}
-#field{width:100%;flex:1 1 0;min-height:2.5rem}
-#card-field{overflow:hidden}
-.dot{transition:fill .4s ease}
-.dot.old{fill:color-mix(in srgb,var(--old) 45%,var(--card))}
-.dot.new{fill:var(--new)}
-.dot.stranded{fill:var(--card);stroke:var(--reject);stroke-width:3}
-.foot{margin:.6rem 0 0;font-size:.85rem;color:var(--muted)}
-#lanes{display:flex;flex-wrap:wrap;gap:.5rem}
-.lane{display:inline-flex;align-items:center;gap:.5rem;padding:.3rem .35rem .3rem .7rem;
+.fns{display:flex;flex-wrap:wrap;gap:.45rem}
+.fn{font-family:var(--mono);font-size:.95rem;padding:.25rem .65rem;border-radius:.4rem;border:1.5px solid var(--line)}
+.fn.split{border-color:var(--new)}.fn.new{background:var(--new);border-color:var(--new);color:var(--card)}
+.fn.old{color:var(--reject);border-color:var(--reject);text-decoration:line-through}
+.fn.foreign{color:var(--reject);border-color:var(--reject);border-style:dashed}
+.key{display:inline-block;width:.75rem;height:.75rem;border-radius:3px;margin-right:.4rem;vertical-align:-.05rem}
+.key.old{background:color-mix(in srgb,var(--old) 30%,var(--card))}.key.new{background:var(--new)}
+.legend{display:flex;gap:1.25rem;font-size:.95rem;color:var(--muted);margin-top:auto;padding-top:.8rem}
+.big{font-size:2.9rem;font-weight:800;letter-spacing:-.02em;line-height:1.1}
+.big small{font-size:1.1rem;font-weight:700;color:var(--muted);letter-spacing:0;margin-left:.4rem}
+.say{font-size:1.05rem;margin-top:.3rem}.note-line{font-size:1rem;color:var(--muted);margin-top:auto;padding-top:.8rem}
+.reversal{display:grid;grid-template-columns:auto 1fr;gap:.35rem 1rem;align-items:baseline}
+.reversal b{font-size:2rem;font-weight:800;text-align:right}.reversal span{font-size:1rem}
+.reversal .zero{color:var(--muted)}
+.verified{font-size:1.05rem;font-weight:700;color:var(--accept);margin-top:auto;padding-top:.8rem}
+.verified.bad{color:var(--reject)}
+#lanes{display:flex;flex-wrap:wrap;gap:.55rem}
+.lane{display:inline-flex;align-items:center;gap:.5rem;padding:.35rem .4rem .35rem .75rem;
 border:1px solid var(--line);border-radius:999px}
-.lane:not(:has(.chip)){padding-right:.7rem}
+.lane:not(:has(.chip)){padding-right:.75rem}
 body[data-tone=hold] .lane:has(.chip.old){border-color:var(--hold);border-width:2px;
 background:color-mix(in srgb,var(--hold) 8%,var(--card))}
 body[data-tone=hold] .lane:has(.chip.old) .chip.old{border-color:var(--hold)}
-.thread{font-family:var(--mono);font-size:.85rem;color:var(--muted)}
-.chip{font-size:.8rem;font-weight:600;padding:.15rem .65rem;border-radius:999px}
+.thread{font-family:var(--mono);font-size:.95rem;color:var(--ink)}
+.chip{font-size:.9rem;font-weight:700;padding:.15rem .65rem;border-radius:999px}
 .chip.old{color:var(--ink);border:1.5px solid var(--old)}
 .chip.new{color:var(--card);background:var(--new);border:1.5px solid var(--new)}
-#evidence{flex:1;min-height:0}#evidence svg{width:100%;height:100%}
-svg text{font-family:var(--sans)}
 .banner{display:none;margin:1.5rem 1.75rem;font-size:1.4rem;font-weight:600}
 .chain{display:none;flex-direction:column;gap:1.1rem;padding:1.1rem 1.75rem 1.5rem;flex:1;min-height:0}
 body[data-mode=chain] .panels,body[data-mode=banner] .panels,body[data-mode=chain] .replay{display:none!important}
@@ -142,44 +163,51 @@ body[data-mode=chain] #controls{visibility:hidden}
 (defun chain-css ()
   "#chain-verdict{flex:none}
 #chain-record{flex:1;min-height:0;display:flex;flex-direction:column}
-#chain-record h2{margin:0}
+#chain-record h2{margin:0;font-size:1.2rem;color:var(--ink)}
+#chain-record .sub{margin:.15rem 0 .9rem;font-size:.95rem;color:var(--muted)}
 #chain-record:empty{display:none}
 body[data-chain=tamper] #chain-record{opacity:.32}
 .verdict{display:flex;align-items:center;gap:1.1rem}
 .seal{flex:none;width:2.6rem;height:2.6rem;border-radius:50%;display:grid;place-items:center;
 font-size:1.3rem;font-weight:700;color:var(--card)}
 .seal.good{background:var(--accept)}.seal.bad{background:var(--reject)}
-.verdict-title{font-size:1.45rem;font-weight:700}.verdict-sub{color:var(--muted);margin-top:.1rem}
+.verdict-title{font-size:1.5rem;font-weight:800}.verdict-sub{color:var(--muted);margin-top:.1rem}
 #chain-verdict{flex-direction:row;align-items:center;gap:2rem}
-.note{margin:0 0 0 auto;max-width:30rem;padding-left:1.5rem;border-left:1px solid var(--line);font-size:.92rem;color:var(--muted)}
+.note{margin:0 0 0 auto;max-width:30rem;padding-left:1.5rem;border-left:1px solid var(--line);font-size:.95rem;color:var(--muted)}
 body[data-chain=tamper] #chain-verdict{flex-direction:column;align-items:stretch;gap:0}
 body[data-chain=tamper] .note{display:none}
 .acts{display:grid;grid-template-columns:1fr 1fr;gap:2rem;min-height:0;overflow:hidden}
 .act-log h3{margin:0 0 .4rem;font-size:.95rem;font-weight:700;color:var(--ink)}
-table.log{width:100%;border-collapse:collapse;font-size:.84rem}
+table.log{width:100%;border-collapse:collapse;font-size:.86rem}
 .log td{padding:.2rem .7rem .2rem 0;border-top:1px solid var(--line);white-space:nowrap;vertical-align:baseline}
 .log .seq{text-align:right;color:var(--muted);width:4.5rem}
 .log .time{font-family:var(--mono);color:var(--muted);width:5.5rem}
 .log .event{font-family:var(--mono);font-weight:600}
-.log .detail{color:var(--muted);width:100%}
-.log .hash{font-family:var(--mono);color:var(--faint);text-align:right}
+.log .detail{color:var(--muted);width:100%;font-size:inherit;margin:0;min-height:0}
+.log .hash{font-family:var(--mono);color:var(--muted);text-align:right}
 .routine{display:flex;flex-wrap:wrap;align-items:baseline;gap:.5rem 1.4rem;margin-top:auto;padding-top:.9rem;
-border-top:1px solid var(--line);font-size:.9rem;color:var(--muted)}
-.count{font-family:var(--mono)}.count b{font-family:var(--sans);color:var(--ink)}
+border-top:1px solid var(--line);font-size:.95rem;color:var(--muted)}
+.count b{color:var(--ink)}.count.lead{color:var(--ink);font-weight:600}
 .link{display:flex;align-items:stretch;gap:1rem;margin-top:1.1rem;padding-top:1.1rem;border-top:1px solid var(--line)}
 .entry{flex:1;min-width:0;border:1px solid var(--line);border-radius:10px;padding:.9rem 1rem}
 .entry-head{font-weight:700;margin-bottom:.5rem}.entry-head span{font-family:var(--mono);font-weight:500;color:var(--muted);margin-left:.4rem}
-.excerpt{display:block;font-family:var(--mono);font-size:.85rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+.swap{display:flex;align-items:baseline;gap:.8rem;margin:.2rem 0 .7rem;font-family:var(--mono)}
+.swap code{font-size:1.2rem;font-weight:600}
+.swap .was,.swap .now{font-size:2.6rem;font-weight:800;line-height:1}
+.swap .was{color:var(--muted);text-decoration:line-through}.swap .now{color:var(--reject)}
+.swap .arrow{font-size:1.6rem;color:var(--muted)}
+.excerpt{display:block;font-family:var(--mono);font-size:.9rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
 background:var(--bg);border-radius:6px;padding:.5rem .6rem;margin-bottom:.6rem}
 .excerpt del{color:var(--muted)}
 .excerpt ins{text-decoration:none;font-weight:700;color:var(--card);background:var(--reject);border-radius:3px;padding:0 .15rem}
-.hashline{font-size:.95rem;color:var(--muted)}.hashline code{font-family:var(--mono);color:var(--ink)}
+.hashline{font-size:1rem;color:var(--muted)}.hashline code{font-family:var(--mono);color:var(--ink)}
 .hashline code.bad{color:var(--reject);font-weight:600}
-.link-break{align-self:center;font-weight:700;color:var(--reject);white-space:nowrap}
+.link-break{align-self:center;font-weight:800;font-size:1.1rem;color:var(--reject);white-space:nowrap}
 ")
 
 (defun page-html ()
-  "The page skeleton. Frames fill it in; nothing in it depends on a snapshot."
+  "The page skeleton, showing the opening: the patch the demo runs. Frames fill it in;
+nothing in it depends on a snapshot."
   (format nil "<style>~a</style><div class='app'>~a~a~a~a~a</div>"
           (page-css) (story-html (story-chapters 0)) (header-html) (replay-html)
           (panels-html) (chain-html)))
@@ -208,13 +236,16 @@ counting from 1. CURRENT 0 means none has started"
   (set-html "story" (chapters-html (story-chapters current))))
 
 (defun header-html ()
-  "<header class='top'><div>
-<div class='headline' id='state'>Waiting to start</div><div class='detail' id='detail'></div></div>
+  "The header. Next is never shown: the presenter presses Space, which clicks it. Release
+shows only while promotion waits for a task"
+  (format nil "<header class='top'><div>
+<div class='headline' id='state'>~a</div><div class='detail' id='detail'>~a</div></div>
 <ol class='stepper' id='stepper'></ol>
 <div class='actions'><span id='faults' class='faults' hidden></span><span id='controls'>
-<button id='release' class='hold' disabled onclick='this.disabled=true'>Release</button>
-<button id='next' disabled onclick='this.disabled=true'>Next<kbd>Space</kbd></button></span>
-<button id='back' hidden></button><button id='forward' hidden></button></div></header>")
+<button id='release' class='hold' disabled hidden onclick='this.disabled=true'>Release</button>
+<button id='next' disabled onclick='this.disabled=true'>Next</button></span>
+<button id='back' hidden></button><button id='forward' hidden></button></div></header>"
+          (html-escape (idle-headline)) (html-escape (idle-detail))))
 
 (defun replay-html ()
   "<div class='replay' id='replay' hidden><span id='replay-label'></span>
@@ -223,40 +254,38 @@ counting from 1. CURRENT 0 means none has started"
 <div class='banner card' id='banner'></div>")
 
 (defun panels-html ()
-  "<main class='panels'>
-<section class='card' id='card-split'><h2>Traffic Split</h2><p class='sub'>Where calls to each patched function go</p>
-<div id='call-graph'></div><div class='legend'><span><span class='key code-old'></span>Old Code</span>
-<span><span class='key code-new'></span>New Code</span></div></section>
-<section class='card' id='card-evidence'><h2>Canary Test</h2>
-<p class='sub'>Evidence that new code is worse than old, per signal</p><div id='evidence'></div></section>
-<section class='card' id='card-field'><h2>Orders in Memory</h2><p class='sub'>Each dot is a live order object</p>
-<svg id='field' viewBox='0 0 600 30'></svg>
-<div class='legend'><span><span class='key old'></span>Old Shape</span>
-<span><span class='key new'></span>New Shape</span>
-<span class='stranded-key'><span class='key stranded'></span>Left on the Old Shape at Promotion</span>
-<span class='born' id='canary-born'></span></div></section>
-<section class='card' id='card-lanes'><h2>Tasks in Flight</h2><p class='sub'>The code each running task is pinned to</p>
-<div id='lanes'></div></section></main>")
+  (format nil "<main class='panels'>
+<section class='card' id='card-verdict'><div id='verdict'>~a</div></section>
+<section class='card' id='card-split'><h2>Traffic Split</h2><div id='split'></div>
+<div class='legend'><span><span class='key old'></span>Old Code</span><span><span class='key new'></span>New Code</span></div></section>
+<section class='card' id='card-field'><h2>Orders in Memory</h2><div id='field'></div></section>
+<section class='card' id='card-lanes'><h2>Tasks in Flight</h2><div id='lanes'></div></section></main>"
+          (tiles-html (opening-tiles))))
 
 (defun chain-html ()
   "<div class='chain'><section class='card' id='chain-verdict'></section>
 <section class='card' id='chain-record'></section></div>")
 
 (defun page-script ()
-  "Page-side helpers: spliceDot and spliceClear for the field, and the keys. Space is Next
-while Next is enabled and a step forward otherwise; the arrow keys step through a deck."
+  "Page-side keys, and the catch replay. Space is Next while Next is enabled and a step
+forward otherwise; the arrow keys step through a deck. spliceCatch plays a rollback's
+frames once per KEY: a later call with the same key only replaces the final frame"
   "(function(){
-var NS='http://www.w3.org/2000/svg',cols=34,step=30;
-function field(){return document.getElementById('field');}
-function addDot(f){var n=f.childNodes.length,c=document.createElementNS(NS,'circle');
- c.setAttribute('cx',(n%cols)*step+step/2);c.setAttribute('cy',Math.floor(n/cols)*step+step/2);
- c.setAttribute('r',11);f.appendChild(c);
- f.setAttribute('viewBox','0 0 '+cols*step+' '+(Math.floor(n/cols)+1)*step);}
-window.spliceClear=function(){var f=field();while(f.firstChild){f.removeChild(f.firstChild);}};
-window.spliceDot=function(i,style){var f=field();
- while(f.childNodes.length<=i){addDot(f);}
- f.childNodes[i].setAttribute('class','dot '+style);};
 function click(id){document.getElementById(id).click();}
+function show(f){document.getElementById('verdict').innerHTML=f[1];
+ document.getElementById('state').textContent=f[2];
+ document.getElementById('detail').textContent=f[3];document.body.dataset.tone=f[4];}
+window.spliceCatchStop=function(){var s=window.spliceCatchState;
+ if(s){clearTimeout(s.timer);}window.spliceCatchState=null;delete document.body.dataset.catch;};
+window.spliceCatch=function(key,frames,fin){var s=window.spliceCatchState;
+ if(s&&s.key===key){s.fin=fin;show(s.done?fin:s.frames[s.at]);return;}
+ spliceCatchStop();
+ s=window.spliceCatchState={key:key,frames:frames,fin:fin,at:0,done:false,timer:null};
+ document.body.dataset.catch='playing';
+ function step(){if(s!==window.spliceCatchState){return;}
+  if(s.at>=s.frames.length){s.done=true;document.body.dataset.catch='done';show(s.fin);return;}
+  show(s.frames[s.at]);s.timer=setTimeout(function(){s.at++;step();},s.frames[s.at][0]);}
+ step();};
 document.addEventListener('keydown',function(e){
  if(e.key===' '){e.preventDefault();click(document.getElementById('next').disabled?'forward':'next');}
  else if(e.key==='ArrowRight'){e.preventDefault();click('forward');}
@@ -332,10 +361,10 @@ PREVIOUS is NIL for a fresh page, which gets every region."
       (remove :unchanged
               (list (if previous :unchanged (set-mode "live"))
                     (render-strip previous next)
-                    (render-call-graph previous next)
+                    (render-verdict previous next)
+                    (render-split previous next)
                     (render-field previous next)
                     (render-lanes previous next)
-                    (render-evidence previous next)
                     (render-replay previous next)))
       (list (render-version-banner next))))
 
@@ -375,11 +404,17 @@ PREVIOUS is NIL for a fresh page, which gets every region."
   "The percent of tasks stage INDEX of SET's ramp routes to new code"
   (or (nth index (getf set :ramp)) 0))
 
+(defun idle-headline ()
+  "Splice")
+
+(defun idle-detail ()
+  "Canary deploys inside one running Lisp image")
+
 (defun headline (snapshot)
   "The big line for SNAPSHOT"
   (let ((set (getf snapshot :set)))
     (ecase (status-of snapshot)
-      (:idle "Waiting to start")
+      (:idle (idle-headline))
       (:paused (format nil "Ready for the ~d% stage" (stage-fraction set (getf snapshot :paused-at))))
       (:canary (format nil "~d% of tasks on new code" (or (getf set :fraction) 0)))
       (:draining (format nil "Waiting for ~d task~:p on old code" (getf set :pinned-old)))
@@ -393,10 +428,10 @@ PREVIOUS is NIL for a fresh page, which gets every region."
 (defun detail (snapshot)
   "The line under the headline for SNAPSHOT"
   (ecase (status-of snapshot)
-    (:idle "")
-    (:paused (format nil "Press Next to route ~d% of tasks to the new code"
+    (:idle (idle-detail))
+    (:paused (format nil "Next, ~d% of tasks go to the new code"
                      (stage-fraction (getf snapshot :set) (getf snapshot :paused-at))))
-    (:canary "The test compares errors and latency with the old code, task by task")
+    (:canary "Old and new code run side by side; the test compares them task by task")
     (:draining "Promotion never swaps code under a running task")
     (:promoting "Installing the new code for good")
     (:promoted "The new code is the only code now")
@@ -414,15 +449,11 @@ PREVIOUS is NIL for a fresh page, which gets every region."
     ((:rolling-back :rolled-back) "bad")))
 
 (defun focus-panels (snapshot)
-  "The panels that matter at SNAPSHOT's beat, space-separated. Empty means all of them"
+  "The one card the story points at, or empty when the verdict strip carries the beat"
   (ecase (status-of snapshot)
-    ((:idle :frozen :other) "")
-    (:paused (if (eql 0 (getf snapshot :paused-at)) "split evidence" "evidence"))
-    (:canary "evidence")
+    ((:idle :paused :canary :promoting :promoted :rolling-back :frozen :other) "")
     (:draining "lanes")
-    (:rolling-back "evidence split")
-    (:rolled-back "evidence split field")
-    ((:promoting :promoted) "split field")))
+    (:rolled-back "field")))
 
 ;;; ---------------------------------------------------------------------
 ;;; Header
@@ -440,13 +471,15 @@ PREVIOUS is NIL for a fresh page, which gets every region."
 (defun render-strip (previous next)
   (if (same-input-p #'strip-input previous next)
       :unchanged
-      (concatenate 'string
-                   (status-js next)
-                   (set-html "stepper" (stepper-html next))
-                   (set-text "faults" (faults-text (getf next :faults)))
-                   (set-hidden "faults" (null (getf next :faults)))
-                   (set-disabled "next" (not (next-enabled-p next)))
-                   (set-disabled "release" (not (draining-p (getf next :set)))))))
+      (let ((draining (draining-p (getf next :set))))
+        (concatenate 'string
+                     (status-js next)
+                     (set-html "stepper" (stepper-html next))
+                     (set-text "faults" (faults-text (getf next :faults)))
+                     (set-hidden "faults" (null (getf next :faults)))
+                     (set-disabled "next" (not (next-enabled-p next)))
+                     (set-disabled "release" (not draining))
+                     (set-hidden "release" (not draining))))))
 
 (defun status-js (snapshot)
   (concatenate 'string
@@ -454,6 +487,7 @@ PREVIOUS is NIL for a fresh page, which gets every region."
                (set-text "state" (headline snapshot))
                (set-text "detail" (detail snapshot))
                (set-body-data "tone" (tone (status-of snapshot)))
+               (set-body-data "status" (string-downcase (status-of snapshot)))
                (set-body-data "focus" (focus-panels snapshot))))
 
 (defun faults-text (faults)
@@ -506,84 +540,544 @@ PREVIOUS is NIL for a fresh page, which gets every region."
     ((:current :todo) "")))
 
 ;;; ---------------------------------------------------------------------
+;;; Numbers as text
+
+(defun odds-text (log-odds)
+  "LOG-ODDS as plain odds that new code is worse: \"600 : 1\" above zero, \"1 : 40\" below"
+  (let ((cap (log (float *odds-cap* 1d0)))
+        (log-odds (float log-odds 1d0)))
+    (cond ((>= log-odds cap) (format nil "> ~:d : 1" *odds-cap*))
+          ((<= log-odds (- cap)) (format nil "1 : > ~:d" *odds-cap*))
+          ((>= log-odds 0) (format nil "~:d : 1" (round (exp log-odds))))
+          (t (format nil "1 : ~:d" (round (exp (- log-odds))))))))
+
+(defun meter-share (value whole)
+  "VALUE as a share of WHOLE from 0 to 1"
+  (if (plusp whole)
+      (max 0 (min 1 (/ value whole)))
+      0))
+
+(defun pair-html (new old)
+  "Two counts side by side, labeled new and old, sized to fit their tile"
+  (format nil "<span class='pair~:[~; long~]'>~:d<small>new</small>~:d<small>old</small></span>"
+          (> (length (format nil "~:d~:d" new old)) 4) new old))
+
+(defun duration-text (ms)
+  "MS as milliseconds, or as microseconds below one millisecond. The unit never wraps
+away from its number"
+  (if (< ms 1)
+      (format nil "~d~cµs" (round (* 1000 ms)) #\No-break_space)
+      (format nil "~,1f~cms" ms #\No-break_space)))
+
+(defun percent-text (share)
+  (format nil "~,1f%" (* 100 share)))
+
+(defun fit-html (text)
+  "TEXT for a tile's big line, shrunk to fit its tile when it runs long"
+  (format nil "<span~:[~; class='long'~]>~a</span>" (> (length text) 8) (html-escape text)))
+
+;;; ---------------------------------------------------------------------
+;;; Opening: the patch, before act 1
+
+(defun price-both-ways (count cents)
+  "COUNT items at CENTS each: the float the original PRICE-ORDER stores for them, and the
+exact total in cents the patch's integer arithmetic stores. A plist (:count :cents :old :new)"
+  (let ((order (make-instance 'orders:order :item-count count :unit-price (/ cents 100.0))))
+    (list :count count
+          :cents cents
+          :old (funcall (getf orders::*pristine-fns* 'orders::price-order) order)
+          :new (* count cents))))
+
+(defvar *pricing-example* (price-both-ways 9 1299)
+  "One order priced both ways, for the opening: the old code's float shows its error")
+
+(defun dollars-text (cents)
+  (multiple-value-bind (dollars rest) (floor cents 100)
+    (format nil "$~d.~2,'0d" dollars rest)))
+
+(defun opening-tiles ()
+  "What the strip shows before act 1: what the patch changes, and how it ships"
+  (destructuring-bind (&key count cents old new) *pricing-example*
+    (list (tile "Old Code Stores" (fit-html (princ-to-string old))
+                (format nil "for ~d × ~a, in float dollars" count (dollars-text cents))
+                :tone :bad)
+          (tile "New Code Stores" (format nil "~:d<small>cents</small>" new)
+                (format nil "exactly ~a, as an integer" (dollars-text new))
+                :tone :good)
+          (tile "Swapped Live" "3 Functions" "plus a method and the order class, in one running image")
+          (tile "The Ramp" (fit-html "5 → 25 → 100%") "then promote, unless the test finds harm first"))))
+
+;;; ---------------------------------------------------------------------
+;;; Verdict strip: the numbers that decide the beat
+;;; A tile is a plist: :label :big (HTML) :sub, then :tone (:neutral :good :bad) and
+;;; :meter (a share from 0 to 1, or :none).
+
+(defun tile (label big sub &key (tone :neutral) (meter :none))
+  (list :label label :big big :sub sub :tone tone :meter meter))
+
+(defun tile-html (tile)
+  (destructuring-bind (&key label big sub (tone :neutral) (meter :none)) tile
+    (format nil "<div class='tile ~(~a~)'><div class='tile-label'>~a</div><div class='tile-big'>~a</div><div class='tile-sub'>~a</div>~a</div>"
+            tone (html-escape label) big (html-escape sub) (meter-html meter))))
+
+(defun meter-html (meter)
+  (if (eq meter :none)
+      ""
+      (format nil "<div class='meter'><span style='width:~d%'></span></div>" (round (* 100 meter)))))
+
+(defun tiles-html (tiles)
+  (format nil "<div class='tiles'>~{~a~}</div>" (mapcar #'tile-html tiles)))
+
+(defun verdict-input (snapshot)
+  (list (status-of snapshot)
+        (getf snapshot :stage)
+        (getf snapshot :passed)
+        (getf snapshot :rollback)
+        (getf snapshot :anomaly)
+        (getf (getf snapshot :sprt) :first-ms)))
+
+(defun render-verdict (previous next)
+  "The strip for NEXT. A rollback a test decided plays its catch first, when the walk
+holds it"
+  (cond ((same-input-p #'verdict-input previous next) :unchanged)
+        ((catch-replay-p next) (catch-js next))
+        (t (concatenate 'string
+                        "window.spliceCatchStop&&spliceCatchStop();"
+                        (set-html "verdict" (tiles-html (strip-tiles next)))))))
+
+(defun strip-tiles (snapshot)
+  "The tiles for SNAPSHOT's beat"
+  (let ((stage (getf snapshot :stage))
+        (anomaly (getf snapshot :anomaly)))
+    (ecase (status-of snapshot)
+      (:idle (opening-tiles))
+      (:paused (hold-tiles snapshot))
+      ((:canary :draining :promoting :frozen :other) (live-tiles stage anomaly))
+      (:promoted (promoted-tiles (append (getf snapshot :passed) (list stage))))
+      ((:rolling-back :rolled-back) (rollback-tiles stage (getf snapshot :rollback) anomaly)))))
+
+(defun hold-tiles (snapshot)
+  "At a hold: the stage that just passed, or before the first stage what it will do"
+  (let ((passed (getf snapshot :passed)))
+    (if passed
+        (passed-tiles (first (last passed)))
+        (upcoming-tiles (getf snapshot :stage)))))
+
+(defun upcoming-tiles (stage)
+  (if (eq stage :none)
+      (opening-tiles)
+      (list (tile "Next Stage" (format nil "~d%" (getf stage :fraction)) "of tasks go to the new code")
+            (tile "Passes After" (format nil "~:d" (getf stage :budget))
+                  "tasks on new code with no harm found")
+            (tile "Rolls Back At" (html-escape (odds-text (getf (getf stage :errors) :log-reject)))
+                  "odds that the new code is worse"))))
+
+(defun live-tiles (stage anomaly)
+  (if (eq stage :none)
+      (opening-tiles)
+      (list (progress-tile stage)
+            (errors-tile (getf stage :errors) anomaly)
+            (latency-tile (getf stage :latency))
+            (verdict-tile (featured-test stage)))))
+
+(defun passed-tiles (stage)
+  (list (tile (format nil "~d% Stage Passed" (getf stage :fraction))
+              (format nil "~:d" (getf stage :scored))
+              "tasks on new code, no harm found"
+              :tone :good :meter 1)
+        (errors-tile (getf stage :errors) :none)
+        (latency-tile (getf stage :latency))
+        (verdict-tile (featured-test stage))))
+
+(defun progress-tile (stage)
+  (tile (format nil "~d% Stage" (getf stage :fraction))
+        (format nil "~:d" (getf stage :scored))
+        (format nil "of ~:d tasks on new code; then it passes" (getf stage :budget))
+        :meter (meter-share (getf stage :scored) (getf stage :budget))))
+
+(defun anomaly-text (anomaly fallback)
+  "ANOMALY's newest error text, quoted, or FALLBACK when there is no anomaly"
+  (if (eq anomaly :none)
+      fallback
+      (format nil "New code's error: “~a”" (getf anomaly :cause))))
+
+(defun errors-tile (test anomaly)
+  "TEST, the error test's plist, as failed tasks per code path. ANOMALY, :none or the
+session's anomalies, names what failed"
+  (ecase (getf test :kind)
+    (:two-sample (tile "Errors" (pair-html (getf test :hits) (getf test :misses))
+                       (anomaly-text anomaly "failed tasks on each code path")))
+    (:one-sample (tile "Errors" (format nil "~:d" (getf test :hits))
+                       (format nil "in ~:d tasks on new code; old code's rate ~a"
+                               (+ (getf test :hits) (getf test :misses))
+                               (percent-text (getf test :null-share)))))))
+
+(defun latency-tile (latency)
+  "LATENCY, the latency test's plist or :unscored or :untested, as slow tasks per path"
+  (if (consp latency)
+      (tile "Slow Tasks" (pair-html (getf latency :hits) (getf latency :misses))
+            (format nil "slower than old code's p95 of ~a" (duration-text (getf latency :threshold-ms))))
+      (ecase latency
+        (:unscored (tile "Slow Tasks" "—" "measuring old code's latency first"))
+        (:untested (tile "Slow Tasks" "—" "no test at 100%: no old code left to compare")))))
+
+(defun scored-tests (stage)
+  "STAGE's tests that have a plist: the error test, and the latency test once it scores"
+  (let ((latency (getf stage :latency)))
+    (if (consp latency)
+        (list (getf stage :errors) latency)
+        (list (getf stage :errors)))))
+
+(defun strongest-test (stage)
+  "STAGE's test with the most evidence of harm"
+  (reduce (lambda (a b) (if (>= (getf a :log-odds) (getf b :log-odds)) a b))
+          (scored-tests stage)))
+
+;;; ---------------------------------------------------------------------
+;;; Verdicts: worse, no difference, or better
+;;; A test is :worse past its roll-back line. It is :better when the odds that new code
+;;; is worse fall past the same line the other way and new code's share of the events
+;;; is below its share of the tasks. Anything in between is :no-difference.
+
+(defun event-share (test)
+  "New code's share of TEST's events: hits over hits and misses, or 0 with none"
+  (let ((events (+ (getf test :hits) (getf test :misses))))
+    (if (zerop events) 0 (/ (getf test :hits) events))))
+
+(defun test-verdict (test)
+  "What TEST says about new code: :worse, :better or :no-difference"
+  (let ((log-odds (getf test :log-odds))
+        (line (getf test :log-reject)))
+    (cond ((>= log-odds line) :worse)
+          ((and (<= log-odds (- line)) (< (event-share test) (getf test :null-share))) :better)
+          (t :no-difference))))
+
+(defun featured-test (stage)
+  "The test STAGE's verdict rests on: one that found harm, otherwise one that found new
+code better, otherwise the one with the most evidence of harm"
+  (let ((tests (scored-tests stage)))
+    (or (find :worse tests :key #'test-verdict)
+        (find :better tests :key #'test-verdict)
+        (strongest-test stage))))
+
+(defun verdict-word (test)
+  (ecase (test-verdict test)
+    (:worse (ecase (getf test :signal) (:errors "More Errors") (:latency "Slower")))
+    (:better (ecase (getf test :signal) (:errors "Fewer Errors") (:latency "Faster")))
+    (:no-difference "No Difference")))
+
+(defun share-text (test)
+  "TEST's events as a share of new code's work, against what no difference would give"
+  (ecase (getf test :kind)
+    (:two-sample (format nil "~a of the ~a came from new code, which ran ~d% of tasks"
+                         (percent-text (event-share test))
+                         (ecase (getf test :signal) (:errors "failed tasks") (:latency "slow tasks"))
+                         (round (* 100 (getf test :null-share)))))
+    (:one-sample (format nil "new code failed ~a of tasks; old code's rate ~a"
+                         (percent-text (event-share test)) (percent-text (getf test :null-share))))))
+
+(defun verdict-tile (test)
+  "TEST's verdict as a word, with the numbers behind it"
+  (let ((verdict (test-verdict test)))
+    (tile "Verdict So Far" (fit-html (verdict-word test))
+          (ecase verdict
+            ((:worse :better) (share-text test))
+            (:no-difference (format nil "odds new code is worse ~a; rolls back at ~a"
+                                    (odds-text (getf test :log-odds)) (odds-text (getf test :log-reject)))))
+          :tone (ecase verdict (:worse :bad) (:better :good) (:no-difference :neutral))
+          :meter (if (eq verdict :no-difference)
+                     (meter-share (getf test :log-odds) (getf test :log-reject))
+                     :none))))
+
+(defun better-stages (stages)
+  "STAGES whose verdict found new code better, oldest first"
+  (remove-if-not (lambda (stage) (eq :better (test-verdict (featured-test stage)))) stages))
+
+(defun run-verdict-tile (stages)
+  "The whole run's verdict: better where a stage found it, otherwise no harm"
+  (let ((better (better-stages stages)))
+    (if better
+        (let ((stage (first (last better))))
+          (tile "Verdict" (fit-html (verdict-word (featured-test stage)))
+                (format nil "~a, at the ~d% stage" (share-text (featured-test stage)) (getf stage :fraction))
+                :tone :good))
+        (tile "Verdict" "No Harm" (format nil "no test reached its roll-back line of ~a"
+                                          (odds-text (getf (getf (first stages) :errors) :log-reject)))
+              :tone :good))))
+
+(defun promoted-tiles (stages)
+  "The run's totals over STAGES, every one passed"
+  (list (tile "Stages Passed" (format nil "~d of ~:*~d" (length stages))
+              (format nil "~{~d%~^ · ~}" (mapcar (lambda (stage) (getf stage :fraction)) stages))
+              :tone :good :meter 1)
+        (tile "Tasks on New Code" (format nil "~:d" (reduce #'+ stages :key (lambda (s) (getf s :observations))))
+              "observed across every stage")
+        (tile "Errors" (pair-html (reduce #'+ stages :key #'new-errors)
+                                  (reduce #'+ stages :key #'old-errors))
+              "failed tasks on each code path, every stage")
+        (run-verdict-tile stages)))
+
+(defun new-errors (stage)
+  (getf (getf stage :errors) :hits))
+
+(defun old-errors (stage)
+  "Old code's errors in STAGE. A one-sample stage has no old arm"
+  (let ((test (getf stage :errors)))
+    (ecase (getf test :kind)
+      (:two-sample (getf test :misses))
+      (:one-sample 0))))
+
+(defun test-decided-p (rollback)
+  "True when ROLLBACK, :none or the snapshot's rollback, was decided by a test"
+  (and (consp rollback) (consp (getf rollback :test))))
+
+(defun rollback-tiles (stage rollback anomaly)
+  "The rejection: the test that found harm, how soon, and how fast the old code came back.
+A rollback no test decided shows its cause instead"
+  (if (test-decided-p rollback)
+      (test-rollback-tiles stage rollback (getf rollback :test) anomaly)
+      (list (cause-tile rollback) (restored-tile rollback))))
+
+(defun test-rollback-tiles (stage rollback test anomaly)
+  (list (rejected-test-tile test anomaly)
+        (tile "Caught After" (format nil "~:d" (getf test :n))
+              (format nil "tasks on new code, of a ~:d-task stage" (getf stage :budget))
+              :tone :bad)
+        (tile "Odds New Code Is Worse" (html-escape (odds-text (getf test :log-odds)))
+              (format nil "rolled back at ~a" (odds-text (getf test :log-reject)))
+              :tone :bad :meter 1)
+        (restored-tile rollback)))
+
+(defun cause-tile (rollback)
+  "What made splice roll back, when no test decided it; :none until the decision is seen"
+  (if (consp rollback)
+      (tile "Cause" (html-escape (string-capitalize (substitute #\Space #\- (symbol-name (getf rollback :cause)))))
+            "what made splice roll back" :tone :bad)
+      (tile "Cause" "…" "reading the rollback decision" :tone :bad)))
+
+(defun rejected-test-tile (test anomaly)
+  (ecase (getf test :signal)
+    (:errors (tile "Errors" (pair-html (getf test :hits) (getf test :misses))
+                   (anomaly-text anomaly "failed tasks on each code path") :tone :bad))
+    (:latency (tile "Slow Tasks" (pair-html (getf test :hits) (getf test :misses))
+                    "slower than old code's p95 on each path" :tone :bad))))
+
+(defun restored-tile (rollback)
+  (let ((restored (if (consp rollback) (getf rollback :restored) :pending)))
+    (cond ((eq restored :pending) (tile "Restoring" "…" "putting the old code and orders back"))
+          ((not (getf restored :verified)) (tile "Restored" "Unverified" "the restore check failed" :tone :bad))
+          ((eq :unknown (getf rollback :decided-ms)) (tile "Restored" "Verified" "every order checked" :tone :good))
+          (t (tile "Restored In" (format nil "~:d<small>ms</small>"
+                                         (- (getf restored :ms) (getf rollback :decided-ms)))
+                   "from the decision to a verified restore" :tone :good)))))
+
+;;; ---------------------------------------------------------------------
+;;; The catch, slowed down
+;;; A test's rejection happens in milliseconds, so the page replays it from the walk:
+;;; one frame per task on new code, lingering on each error, then the real strip.
+;;; Each rise in the error test's log odds is a failed task on new code and each fall
+;;; one on old code. A frame is (ms strip-html headline detail tone).
+
+(defparameter *catch-ms* '(:task 90 :quiet-total 4000 :error 650 :verdict 1600)
+  "How long the replay shows a quiet task, at most all quiet tasks together, an error,
+and the rejecting task")
+
+(defun catch-points (snapshot)
+  "The error test's points up to the one that rejected"
+  (let ((n (getf (getf (getf snapshot :rollback) :test) :n)))
+    (remove-if (lambda (point) (> (car point) n))
+               (getf (getf snapshot :sprt) :errors))))
+
+(defun catch-replay-p (snapshot)
+  "True when SNAPSHOT's rollback was an error test's rejection and its walk holds every
+step of it, along with when the stage's first step ran"
+  (let ((rollback (getf snapshot :rollback))
+        (walk (getf snapshot :sprt)))
+    (and (test-decided-p rollback)
+         (eq :errors (getf (getf rollback :test) :signal))
+         (integerp (getf rollback :decided-ms))
+         (integerp (getf walk :first-ms))
+         (not (getf walk :trimmed))
+         (eql (getf (getf rollback :test) :n) (car (first (last (catch-points snapshot))))))))
+
+(defun point-event (previous log-odds)
+  "What moved the log odds from PREVIOUS to LOG-ODDS: :new-error, :old-error or :none"
+  (cond ((> log-odds (+ previous 1e-4)) :new-error)
+        ((< log-odds (- previous 1e-4)) :old-error)
+        (t :none)))
+
+(defun catch-steps (points)
+  "POINTS as steps, each a plist (:n :log-odds :event :new :old) with the errors so far"
+  (loop for previous = 0.0 then log-odds
+        for (n . log-odds) in points
+        for event = (point-event previous log-odds)
+        count (eq event :new-error) into new
+        count (eq event :old-error) into old
+        collect (list :n n :log-odds log-odds :event event :new new :old old)))
+
+(defun quiet-ms (steps)
+  "How long the replay shows each quiet step of STEPS, so a late catch stays short"
+  (let ((quiet (count :none steps :key (lambda (step) (getf step :event)))))
+    (min (getf *catch-ms* :task)
+         (floor (getf *catch-ms* :quiet-total) (max 1 quiet)))))
+
+(defun step-ms (step last steps)
+  "How long the replay shows STEP, one of STEPS; LAST is true for the rejecting step"
+  (cond (last (getf *catch-ms* :verdict))
+        ((eq :none (getf step :event)) (quiet-ms steps))
+        (t (getf *catch-ms* :error))))
+
+(defun catch-ms (steps)
+  "How long the replay of STEPS runs"
+  (loop for (step . rest) on steps
+        sum (step-ms step (null rest) steps)))
+
+(defun step-tiles (step stage test slowdown real-ms)
+  (let ((line (getf test :log-reject)))
+    (list (tile "Errors" (pair-html (getf step :new) (getf step :old))
+                "failed tasks on each code path"
+                :tone (if (plusp (getf step :new)) :bad :neutral))
+          (tile "Tasks on New Code" (format nil "~:d" (getf step :n))
+                (format nil "of a ~:d-task stage" (getf stage :budget)))
+          (tile "Odds New Code Is Worse" (html-escape (odds-text (getf step :log-odds)))
+                (format nil "rolls back at ~a" (odds-text line))
+                :tone (if (>= (getf step :log-odds) line) :bad :neutral)
+                :meter (meter-share (getf step :log-odds) line))
+          (tile "Slow Motion" (format nil "~:d×" slowdown)
+                (format nil "the real catch took ~:d ms" real-ms)))))
+
+(defun catch-frames (snapshot)
+  "The replay's frames for SNAPSHOT, oldest first"
+  (let* ((steps (catch-steps (catch-points snapshot)))
+         (rollback (getf snapshot :rollback))
+         (real-ms (max 1 (- (getf rollback :decided-ms) (getf (getf snapshot :sprt) :first-ms))))
+         (slowdown (round (catch-ms steps) real-ms)))
+    (loop for (step . rest) on steps
+          collect (list (step-ms step (null rest) steps)
+                        (tiles-html (step-tiles step (getf snapshot :stage) (getf rollback :test)
+                                                slowdown real-ms))
+                        (if rest "Watching the test" "Harm found")
+                        (format nil "Every task on new code, replayed ~:d times slower" slowdown)
+                        (if rest "neutral" "bad")))))
+
+(defun frame-js (frame)
+  (destructuring-bind (ms html headline detail tone) frame
+    (format nil "[~d,~a,~a,~a,~a]" ms (js-string html) (js-string headline)
+            (js-string detail) (js-string tone))))
+
+(defun catch-js (snapshot)
+  "Play SNAPSHOT's catch, then show its strip. Keyed by the decision's time, so a later
+frame of the same rollback only replaces the ending"
+  (format nil "spliceCatch(~d,[~{~a~^,~}],~a);"
+          (getf (getf snapshot :rollback) :decided-ms)
+          (mapcar #'frame-js (catch-frames snapshot))
+          (frame-js (list 0 (tiles-html (strip-tiles snapshot)) (headline snapshot)
+                          (detail snapshot) (tone (status-of snapshot))))))
+
+;;; ---------------------------------------------------------------------
 ;;; Traffic split
 
-(defun call-graph-input (snapshot)
+(defun split-input (snapshot)
   (list (getf snapshot :functions)
         (getf (getf snapshot :set) :fraction)))
 
-(defun render-call-graph (previous next)
-  (if (same-input-p #'call-graph-input previous next)
+(defun render-split (previous next)
+  (if (same-input-p #'split-input previous next)
       :unchanged
-      (set-html "call-graph" (call-graph-html next))))
+      (set-html "split" (split-html next))))
 
-(defun call-graph-html (snapshot)
-  (let ((fraction (or (getf (getf snapshot :set) :fraction) 0)))
-    (format nil "~{~a~}" (mapcar (lambda (fn) (function-row-html fn fraction))
-                                 (getf snapshot :functions)))))
+(defun installed-state (functions)
+  "Where every function in FUNCTIONS resolves: :split, :new, :old or :foreign when they
+agree, otherwise :mixed. :none before the set has functions"
+  (let ((states (remove-duplicates (mapcar (lambda (fn) (getf fn :installed)) functions))))
+    (cond ((null states) :none)
+          ((rest states) :mixed)
+          (t (first states)))))
 
-(defun function-row-html (fn fraction)
-  "FN's name, where its calls go, and a bar whose filled part is the new share"
-  (destructuring-bind (tag bar-class new-percent) (split-parts (getf fn :installed) fraction)
-    (format nil "<div class='fn'><div class='fn-row'><code>~a</code>~a</div><div class='bar ~a'><span class='bar-new' style='width:~d%'></span></div></div>"
-            (html-escape (string-downcase (getf fn :name))) tag bar-class new-percent)))
+(defun split-html (snapshot)
+  (let ((fraction (or (getf (getf snapshot :set) :fraction) 0))
+        (functions (getf snapshot :functions)))
+    (destructuring-bind (label bad bar-class new-percent) (split-parts (installed-state functions) fraction)
+      (format nil "<div class='split-label~:[~; bad~]'>~a</div><div class='bar ~a'><span class='bar-new' style='width:~d%'></span></div><div class='fns'>~{~a~}</div>"
+              bad label bar-class new-percent (mapcar #'function-chip-html functions)))))
 
 (defun split-parts (installed fraction)
-  "The tag HTML, bar class and new-code percent for a function whose name resolves to INSTALLED"
+  "The label, whether it is bad news, the bar class and the new-code percent for INSTALLED"
   (ecase installed
-    (:split (list (format nil "<span class='fn-tag'>~d% old · ~d% new</span>" (- 100 fraction) fraction)
-                  "split" fraction))
-    (:new (list "<span class='fn-tag'>New Code Only</span>" "all-new" 100))
-    (:old (list "<span class='fn-tag bad'>New Code Removed</span>" "all-old" 0))
-    (:foreign (list "<span class='fn-tag bad'>Changed outside splice</span>" "foreign" 0))))
+    (:none (list "Not installed yet" nil "split" 0))
+    (:split (list (format nil "~d% new · ~d% old" fraction (- 100 fraction)) nil "split" fraction))
+    (:new (list "New code only" nil "all-new" 100))
+    (:old (list "New code removed" t "all-old" 0))
+    (:foreign (list "Changed outside splice" t "foreign" 0))
+    (:mixed (list "Functions disagree" t "foreign" 0))))
+
+(defun function-chip-html (fn)
+  (format nil "<span class='fn ~(~a~)'>~a</span>"
+          (getf fn :installed) (html-escape (string-downcase (getf fn :name)))))
 
 ;;; ---------------------------------------------------------------------
-;;; Order field
+;;; Orders in memory
+
+(defun field-input (snapshot)
+  (list (status-of snapshot)
+        (getf snapshot :orders)
+        (getf (getf snapshot :class) :shape)
+        (getf snapshot :canary-born)
+        (getf snapshot :rollback)))
 
 (defun render-field (previous next)
-  (let ((script (format nil "~a~{~a~}~a"
-                        (if (field-reset-p previous next) "spliceClear();" "")
-                        (changed-dots (if (field-reset-p previous next) #() (field-styles previous))
-                                      (field-styles next))
-                        (canary-born-text previous next))))
-    (if (string= script "") :unchanged script)))
+  (if (same-input-p #'field-input previous next)
+      :unchanged
+      (set-html "field" (field-html next))))
 
-(defun field-reset-p (previous next)
-  "True when the field must be cleared and drawn whole (fresh page or new order count)"
-  (or (null previous)
-      (/= (length (getf previous :orders)) (length (getf next :orders)))))
+(defun field-html (snapshot)
+  (let ((rollback (getf snapshot :rollback)))
+    (if (and (consp rollback) (consp (getf rollback :restored)))
+        (reversal-html (getf rollback :restored))
+        (moved-html snapshot))))
 
-(defun field-styles (snapshot)
-  (let ((set-state (getf (getf snapshot :set) :state))
-        (shape (getf (getf snapshot :class) :shape)))
-    (map 'vector (lambda (state) (dot-style state set-state shape)) (getf snapshot :orders))))
-
-(defun dot-style (state set-state shape)
-  "The shape an order shows: \"old\", \"new\", or \"stranded\" for one promotion left untouched.
-A :CURRENT order holds whatever shape the class has; a :PENDING one still holds the old"
+(defun order-moved-p (state shape)
+  "True when an order in STATE holds the new shape, the class being in SHAPE"
   (ecase state
-    (:migrated "new")
-    (:pending (if (eq set-state :promoted) "stranded" "old"))
-    (:current (if (eq shape :original) "old" "new"))))
+    (:migrated t)
+    (:pending nil)
+    (:current (not (eq shape :original)))))
 
-(defun changed-dots (old new)
-  "One spliceDot call per position whose style differs between OLD and NEW"
-  (loop for style across new
-        for i from 0
-        unless (and (< i (length old)) (equal style (aref old i)))
-          collect (format nil "spliceDot(~d,~a);" i (js-string style))))
+(defun moved-html (snapshot)
+  (let* ((orders (coerce (getf snapshot :orders) 'list))
+         (shape (getf (getf snapshot :class) :shape))
+         (moved (count-if (lambda (state) (order-moved-p state shape)) orders)))
+    (format nil "<div class='big'>~:d<small>of ~:d</small></div><div class='say'>pre-existing orders in the new shape, each moved the first time a task touched it</div>~a"
+            moved (length orders) (field-note snapshot orders))))
 
-(defun canary-born-text (previous next)
-  (if (same-input-p (lambda (s) (getf s :canary-born)) previous next)
-      ""
-      (set-text "canary-born" (canary-born-line (getf next :canary-born)))))
+(defun field-note (snapshot orders)
+  "The line under the count: orders still waiting after promotion, or the canary's births"
+  (let ((pending (count :pending orders))
+        (born (getf snapshot :canary-born)))
+    (cond ((and (eq :promoted (status-of snapshot)) (plusp pending))
+           (format nil "<div class='note-line'>~:d not touched yet: each moves on its first touch</div>" pending))
+          ((and (member (status-of snapshot) '(:canary :draining :promoting))
+                (plusp (+ (or (getf born :old) 0) (or (getf born :new) 0))))
+           (format nil "<div class='note-line'>New orders this run: ~:d by tasks on old code · ~:d on new</div>"
+                   (getf born :old) (getf born :new)))
+          (t ""))))
 
-(defun canary-born-line (born)
-  (let ((old (or (getf born :old) 0))
-        (new (or (getf born :new) 0)))
-    (if (= 0 old new)
-        ""
-        (format nil "Created in the canary: ~:d by old code · ~:d by new" old new))))
+(defun reversal-total (reversal key)
+  "KEY summed over REVERSAL, one plist per class"
+  (reduce #'+ reversal :key (lambda (class) (or (getf class key) 0))))
+
+(defun reversal-html (restored)
+  (let ((reversal (getf restored :reversal)))
+    (format nil "<div class='reversal'>~{~a~}</div><div class='verified~:[ bad~;~]'>~:*~:[Restoration not verified~;&#10003; Restoration verified~]</div>"
+            (mapcar (lambda (row) (reversal-row-html (reversal-total reversal (first row)) (second row)))
+                    '((:journal-exact "restored exactly from the journal")
+                      (:synthesized "rebuilt by the backward migration")
+                      (:old-born-unchanged "born under old code; added slots dropped")
+                      (:failed "failed")))
+            (getf restored :verified))))
+
+(defun reversal-row-html (count label)
+  (format nil "<b~:[~; class='zero'~]>~:d</b><span>~a</span>" (zerop count) count (html-escape label)))
 
 ;;; ---------------------------------------------------------------------
 ;;; Thread lanes
@@ -602,154 +1096,6 @@ A :CURRENT order holds whatever shape the class has; a :PENDING one still holds 
   "A chip for PIN. (set-name . route) pair"
   (format nil "<span class='chip ~(~a~)'>~:(~a~) Code</span>"
           (cdr pin) (html-escape (string (cdr pin)))))
-
-;;; ---------------------------------------------------------------------
-;;; Canary test evidence
-
-(defun render-evidence (previous next)
-  (if (same-input-p (lambda (s) (getf s :sprt)) previous next)
-      :unchanged
-      (set-html "evidence" (evidence-svg (getf next :sprt)))))
-
-(defun evidence-svg (sprt)
-  (svg 800 580
-       (append (stream-chart "Errors" (getf sprt :errors) sprt 0)
-               (stream-chart "Latency" (getf sprt :slow) sprt 290))))
-
-(defun stream-chart (label points sprt top)
-  "One stream's POINTS as SVG parts, TOP pixels down against SPRT's shared bounds
-Walks without bounds yet is a label alone"
-  (list* (svg-text (plot-left) (+ top 26) label :ink :size 24 :weight 700)
-         (if (getf sprt :trimmed) (svg-text (plot-right) (+ top 26) "Trimmed" :muted :anchor "end") "")
-         (if (getf sprt :upper)
-             (walk-parts points sprt top)
-             (list (svg-rect (plot-left) (+ top 44) (plot-width) 180 :bg :radius 10)
-                   (svg-text (+ (plot-left) (round (plot-width) 2)) (+ top 140)
-                             "No Observations Yet" :muted :anchor "middle")))))
-
-(defun plot-left ()
-  "The x where a walk's plot starts. Left of it is the margin that names the lines"
-  150)
-
-(defun plot-right ()
-  780)
-
-(defun plot-width ()
-  (- (plot-right) (plot-left)))
-
-(defun walk-parts (points sprt top)
-  (let ((x (x-scale points sprt))
-        (y (y-scale points sprt top)))
-    (list (plot-frame y sprt top)
-          (bound-line y (getf sprt :upper) "Roll Back" :reject)
-          (if (<= (getf sprt :budget) (x-max points sprt))
-              (budget-line x (getf sprt :budget) top)
-              (budget-note (getf sprt :budget) top))
-          (walk-line x y points)
-          (walk-end x y points)
-          (top-arrow x points sprt top))))
-
-(defun x-max (points sprt)
-  "The observation count at the chart's right edge: a quarter past the newest n, never past
-the budget unless the walk is, so a walk that rejects early still fills the chart"
-  (let ((newest (or (car (first (last points))) 0)))
-    (max 1 newest (min (getf sprt :budget) (ceiling (* 5 newest) 4)))))
-
-(defun x-scale (points sprt)
-  "Pixel x for an observation count N, from X-MIN at the plot's left edge to X-MAX at its right"
-  (let ((x-min (x-min points))
-        (x-max (x-max points sprt)))
-    (lambda (n) (round (+ (plot-left) (* (plot-width) (/ (- n x-min) (max 1 (- x-max x-min)))))))))
-
-(defun x-min (points)
-  "The observation count at the chart's left edge: the oldest point kept, which is past 0
-once old points are trimmed, so the walk always starts at the left edge"
-  (if points (car (first points)) 0))
-
-(defun y-floor (points sprt)
-  "The log odds at the chart's bottom edge: just under the walk's lowest point, so a walk
-that never drops below 0 fills the chart, and never deeper than the reject line is high"
-  (let ((lowest (reduce #'min points :key #'cdr :initial-value 0)))
-    (max (- (+ (getf sprt :upper) 1)) (- lowest 1))))
-
-(defun y-scale (points sprt top)
-  "Pixel y for log odds, from Y-FLOOR up to one beyond the reject line, clamped to both."
-  (let* ((hi (+ (getf sprt :upper) 1))
-         (lo (y-floor points sprt)))
-    (lambda (log-odds)
-      (round (+ top 44 (* 180 (/ (- hi (max lo (min hi log-odds))) (- hi lo))))))))
-
-(defun plot-frame (y sprt top)
-  "The plot's background, a tinted zone past the reject line, and the zero line named in
-the margin"
-  (format nil "~a<rect x='~d' y='~d' width='~d' height='~d' fill='~a' fill-opacity='0.07'/>~a~a"
-          (svg-rect (plot-left) (+ top 44) (plot-width) 180 :bg :radius 0)
-          (plot-left) (+ top 44) (plot-width) (- (funcall y (getf sprt :upper)) top 44) (color :reject)
-          (svg-line (plot-left) (funcall y 0) (plot-right) (funcall y 0) 2 :line)
-          (margin-label (funcall y 0) "No Difference" :muted)))
-
-(defun bound-line (y value label key)
-  (format nil "~a~a"
-          (svg-line (plot-left) (funcall y value) (plot-right) (funcall y value) 3 key)
-          (margin-label (funcall y value) label key)))
-
-(defun margin-label (line-y label key)
-  "LABEL in the margin left of the plot, level with the line at LINE-Y"
-  (svg-text (- (plot-left) 12) (+ line-y 6) label key :size 17 :weight 700 :anchor "end"))
-
-(defun budget-line (x budget top)
-  "A dashed vertical line where the stage passes, at BUDGET scored observations."
-  (format nil "<line x1='~d' y1='~d' x2='~d' y2='~d' stroke='~a' stroke-width='3' stroke-dasharray='6 6' data-role='budget'/>~a"
-          (funcall x budget) (+ top 44) (funcall x budget) (+ top 224) (color :accept)
-          (svg-text (funcall x budget) (+ top 250) "Stage Passes" :accept :size 17 :weight 600
-                                                                          :anchor "end")))
-
-(defun budget-note (budget top)
-  "Where the stage passes, when that is past the chart's right edge"
-  (svg-text (plot-right) (+ top 250) (format nil "Stage Passes at ~:d Observations" budget) :muted
-            :size 17 :anchor "end"))
-
-(defun walk-line (x y points)
-  (format nil "<polyline fill='none' stroke='~a' stroke-width='3.5' stroke-linejoin='round' stroke-linecap='round' data-role='walk' points='~{~a~^ ~}'/>"
-          (color :ink)
-          (mapcar (lambda (point) (format nil "~d,~d" (funcall x (car point)) (funcall y (cdr point))))
-                  points)))
-
-(defun walk-end (x y points)
-  "A dot on the newest point, so the eye finds the walk's head"
-  (let ((newest (first (last points))))
-    (if newest
-        (format nil "<circle cx='~d' cy='~d' r='7' fill='~a'/>"
-                (funcall x (car newest)) (funcall y (cdr newest)) (color :ink))
-        "")))
-
-(defun top-arrow (x points sprt top)
-  "An arrow at the top edge when the newest point is past the top of the scale."
-  (let ((newest (first (last points))))
-    (if (and newest (> (cdr newest) (+ (getf sprt :upper) 1)))
-        (format nil "<polygon fill='~a' data-role='arrow' points='~d,~d ~d,~d ~d,~d'/>"
-                (color :reject) (- (funcall x (car newest)) 10) (+ top 54)
-                (funcall x (car newest)) (+ top 38) (+ (funcall x (car newest)) 10) (+ top 54))
-        "")))
-
-;;; ---------------------------------------------------------------------
-;;; SVG helpers
-
-(defun svg (width height parts)
-  (format nil "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 ~d ~d' preserveAspectRatio='xMidYMin meet'>~{~a~}</svg>"
-          width height parts))
-
-(defun svg-rect (x y width height key &key (radius 6))
-  (format nil "<rect x='~d' y='~d' width='~d' height='~d' rx='~d' fill='~a'/>"
-          x y width height radius (color key)))
-
-(defun svg-line (x1 y1 x2 y2 width key)
-  (format nil "<line x1='~d' y1='~d' x2='~d' y2='~d' stroke='~a' stroke-width='~d' data-role='~(~a~)'/>"
-          x1 y1 x2 y2 (color key) width key))
-
-(defun svg-text (x y text key &key (size 20) (weight 400) (anchor "start"))
-  (format nil "<text x='~d' y='~d' font-size='~d' font-weight='~d' text-anchor='~a' fill='~a'>~a</text>"
-          x y size weight anchor (color key) (html-escape text)))
 
 ;;; ---------------------------------------------------------------------
 ;;; Replay row
@@ -799,6 +1145,7 @@ tamper-story, as the broken link. What the log recorded stays, faded"
 (defun chain-header-js (label result)
   "The header for act 3: its title, LABEL under the headline, and no stepper or buttons"
   (concatenate 'string
+               "window.spliceCatchStop&&spliceCatchStop();"
                (story-js 3)
                (set-text "state" (if (getf result :ok) "Every entry checks out" "Tampering detected"))
                (set-text "detail" label)
@@ -806,7 +1153,8 @@ tamper-story, as the broken link. What the log recorded stays, faded"
                (set-body-data "focus" "")
                (set-html "stepper" "")
                (set-disabled "next" t)
-               (set-disabled "release" t)))
+               (set-disabled "release" t)
+               (set-hidden "release" t)))
 
 (defun verdict-html (result reconstruction)
   (format nil "<div class='verdict'><span class='seal ~a'>~a</span><div><div class='verdict-title'>~a</div><div class='verdict-sub'>~a</div></div></div>"
@@ -837,20 +1185,44 @@ tamper-story, as the broken link. What the log recorded stays, faded"
           (html-escape (getf milestone :detail)) (getf milestone :hash)))
 
 (defun routine-html (routine)
-  (format nil "<div class='routine'><span>Also in the Log</span>~{~a~}</div>"
-          (mapcar (lambda (pair)
-                    (format nil "<span class='count'><b>~:d</b> ~(~a~)</span>" (cdr pair) (car pair)))
-                  routine)))
+  "ROUTINE's counts, the observations behind the verdicts first, since they are most of the chain"
+  (format nil "<div class='routine'>~{~a~}</div>"
+          (mapcar #'routine-count-html
+                  (stable-sort (copy-list routine) #'> :key (lambda (pair) (if (eq :sprt-step (car pair)) 1 0))))))
+
+(defun routine-count-html (pair)
+  (if (eq :sprt-step (car pair))
+      (format nil "<span class='count lead'>Every one of the <b>~:d</b> observations behind the verdicts is in the chain</span>" (cdr pair))
+      (format nil "<span class='count'><b>~:d</b> ~(~a~)</span>" (cdr pair) (car pair))))
 
 (defun link-html (tamper)
   "Entry SEQ as edited, its new hash, and the next entry still holding the old one"
   (format nil "<div class='link'>~a<div class='link-break'>&#10005; Link Broken</div>~a</div>"
           (edited-entry-html tamper) (next-entry-html tamper)))
 
+(defun edited-field (prefix)
+  "The keyword whose value the edit lands in: the last :NAME in PREFIX, or \"\""
+  (let ((at (position #\: prefix :from-end t)))
+    (if at
+        (subseq prefix at (or (position #\Space prefix :start at) (length prefix)))
+        "")))
+
+(defun edited-value (excerpt char)
+  "The whole number the edited digit sits in, with CHAR as that digit: the digits that end
+EXCERPT's :prefix, CHAR, then the digits that start its :suffix"
+  (let* ((prefix (getf excerpt :prefix))
+         (suffix (getf excerpt :suffix))
+         (start (or (position-if-not #'digit-char-p prefix :from-end t) -1))
+         (end (or (position-if-not #'digit-char-p suffix) (length suffix))))
+    (concatenate 'string (subseq prefix (1+ start)) char (subseq suffix 0 end))))
+
 (defun edited-entry-html (tamper)
   (destructuring-bind (&key seq event before after old-hash new-hash &allow-other-keys) tamper
-    (format nil "<div class='entry'><div class='entry-head'>Entry ~:d <span>~(~a~)</span></div><code class='excerpt'>…~a<del>~a</del><ins>~a</ins>~a…</code><div class='hashline'>Its hash was <code>~a…</code>, now <code class='bad'>~a…</code></div></div>"
+    (format nil "<div class='entry'><div class='entry-head'>Entry ~:d <span>~(~a~)</span></div><div class='swap'><code>~a</code><span class='was'>~a</span><span class='arrow'>&#8594;</span><span class='now'>~a</span></div><code class='excerpt'>…~a<del>~a</del><ins>~a</ins>~a…</code><div class='hashline'>Its hash was <code>~a…</code>, now <code class='bad'>~a…</code></div></div>"
             seq event
+            (html-escape (edited-field (getf before :prefix)))
+            (html-escape (edited-value before (getf before :char)))
+            (html-escape (edited-value before (getf after :char)))
             (html-escape (getf before :prefix)) (html-escape (getf before :char))
             (html-escape (getf after :char)) (html-escape (getf before :suffix))
             (subseq old-hash 0 16) (subseq new-hash 0 16))))

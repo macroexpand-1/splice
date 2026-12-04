@@ -110,34 +110,59 @@ would be the sampler's."
   (let* ((broken (broken-session))
          (orders:*live-session* broken)
          (snapshot (d:empty-snapshot))
-         (called nil))
-    (multiple-value-bind (next faults)
-        (d::sample-session snapshot '() broken
-                           (list (lambda (s) (setf called s))))
-      (is (eq snapshot next))
-      (is (= 1 (length faults)))
-      (is (null called)))))
+         (called nil)
+         (next (d::sample-session (d::sampler-state snapshot '() :none) broken
+                                  (list (lambda (s) (setf called s))))))
+    (is (eq snapshot (d::sampler-state-snapshot next)))
+    (is (= 1 (length (d::sampler-state-faults next))))
+    (is (eq :none (d::sampler-state-seen next)))
+    (is (null called))))
 
 (test a-withdrawn-sessions-fault-is-dropped
   "A read that fails after its session was withdrawn carries no fault into the next act."
-  (let ((orders:*live-session* nil)
-        (snapshot (d:empty-snapshot))
-        (called nil))
-    (multiple-value-bind (next faults)
-        (d::sample-session snapshot '("older") (broken-session)
-                           (list (lambda (s) (setf called s))))
-      (is (eq snapshot next))
-      (is (equal '("older") faults))
-      (is (null called)))))
+  (let* ((orders:*live-session* nil)
+         (state (d::sampler-state (d:empty-snapshot) '("older") :none))
+         (called nil))
+    (is (eq state (d::sample-session state (broken-session)
+                                     (list (lambda (s) (setf called s))))))
+    (is (null called))))
 
 (test between-sessions-calls-no-sink
-  (let ((orders:*live-session* nil)
-        (called nil))
-    (multiple-value-bind (next faults)
-        (d:sample-once :previous '(:old) (list (lambda (s) (setf called s))))
-      (is (eq :previous next))
-      (is (equal '(:old) faults))
-      (is (null called)))))
+  (let* ((orders:*live-session* nil)
+         (state (d::sampler-state :previous '(:old) :none))
+         (called nil))
+    (is (eq state (d:sample-once state (list (lambda (s) (setf called s))))))
+    (is (null called))))
+
+(test a-replaced-stage-is-the-one-that-passed
+  "Splice replaces a stage only by advancing, so the stage seen before is final and passed"
+  (with-demo-log (path)
+    (declare (ignore path))
+    (orders:reset-workload)
+    (unwind-protect
+         (let* ((ps (splice:install (orders:register-currency-patch-set)))
+                (first-stage (splice::patch-set-stage ps))
+                (seen (cons 100 first-stage)))
+           (is (eq :none (d::finished-stage seen 100 first-stage)))
+           (is (eq :none (d::finished-stage (cons 99 first-stage) 100 :other-stage)))
+           (is (eq :none (d::finished-stage :none 100 first-stage)))
+           (let ((finished (d::finished-stage seen 100 :other-stage)))
+             (is (= 5 (getf finished :fraction)))
+             (is (eq :two-sample (getf (getf finished :errors) :kind)))
+             (is (eq :unscored (getf finished :latency)))))
+      (orders:reset-workload))))
+
+(test a-stage-reads-as-plain-data
+  (with-demo-log (path)
+    (declare (ignore path))
+    (orders:reset-workload)
+    (unwind-protect
+         (let* ((ps (splice:install (orders:register-currency-patch-set)))
+                (stage (d::read-stage ps)))
+           (is (eq (splice::patch-set-stage ps) (getf stage :object)))
+           (is (plain-data-p (getf stage :summary)))
+           (is (= 0 (getf (getf stage :summary) :observations))))
+      (orders:reset-workload))))
 
 (test a-failing-sink-stops-nothing
   (multiple-value-bind (sink seen) (collecting-sink)

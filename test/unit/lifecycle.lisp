@@ -94,6 +94,21 @@
     (is (eq :unscored (splice::canary-stage-latency-test (splice::fresh-stage ps 25))))
     (is (eq :untested (splice::canary-stage-latency-test (splice::fresh-stage ps 100))))))
 
+(test the-latency-threshold-waits-for-a-full-null-ring
+  "One early pause must not set the stage's p95: the threshold comes from the
+whole ring, not its first 30 samples"
+  (let* ((ps (starved-stage-set 10))
+         (ring (splice::patch-set-null-ring ps))
+         (stage (splice::fresh-stage ps 25)))
+    (splice::control-record ring nil 2000)
+    (loop repeat (- (splice::control-ring-size ring) 2)
+          do (splice::control-record ring nil 1))
+    (is (eq :unscored (splice::fix-latency-threshold ps stage)))
+    (is (eq :unscored (splice::canary-stage-latency-test stage)))
+    (splice::control-record ring nil 1)
+    (is (eq :fixed (splice::fix-latency-threshold ps stage)))
+    (is (= 1 (splice::canary-stage-latency-threshold stage)))))
+
 (test a-full-stage-scores-slow-canaries-without-rejecting
   "At 100% nothing compares latency, so slow canaries count toward the budget"
   (let ((ps (starved-stage-set 1000)))

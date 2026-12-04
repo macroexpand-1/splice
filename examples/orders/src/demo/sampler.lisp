@@ -98,6 +98,41 @@ in between shows as one frame of :PENDING never as a wrong :CURRENT."
         :shape (class-shape class-name)
         :phase (class-phase class-name)))
 
+(defun latency-summary (canary-stage)
+  "The latency test's plist with its :THRESHOLD-MS, or :UNSCORED or :UNTESTED"
+  (let ((test (splice::canary-stage-latency-test canary-stage)))
+    (if (splice::mixture-test-p test)
+        (list* :threshold-ms (float (splice::canary-stage-latency-threshold canary-stage) 1.0)
+               (splice::mixture-snapshot test :latency))
+        test)))
+
+(defun stage-summary (canary-stage)
+  "CANARY-STAGE's counts and both tests as plain data, or :NONE before the first stage"
+  (if (eq canary-stage :none)
+      :none
+      (list :fraction (splice::canary-stage-fraction canary-stage)
+            :budget (splice::canary-stage-budget canary-stage)
+            :observations (splice::canary-stage-observations canary-stage)
+            :scored (splice::canary-stage-scored canary-stage)
+            :errors (splice::mixture-snapshot (splice::canary-stage-error-test canary-stage) :errors)
+            :latency (latency-summary canary-stage))))
+
+(defun read-stage (ps)
+  "PS's current stage object and its summary, read together under the set's lock"
+  (splice::with-set-lock (ps)
+    (let ((canary-stage (splice::patch-set-stage ps)))
+      (list :object canary-stage :summary (stage-summary canary-stage)))))
+
+(defun finished-stage (seen started canary-stage)
+  "The summary of the stage SEEN holds, when splice has replaced it with CANARY-STAGE
+since, in the session STARTED. Otherwise :NONE. Only advancing replaces a stage, and
+nothing writes to one after, so the summary is the stage's final count"
+  (if (and (consp seen)
+           (eql (car seen) started)
+           (not (eq (cdr seen) canary-stage)))
+      (stage-summary (cdr seen))
+      :none))
+
 (defun read-sprt-bounds (ps)
   "The reject line and the stage budget. Both signals share them."
   (let ((stage (splice::patch-set-stage ps)))
@@ -180,11 +215,21 @@ Then it's the second value from TAIL-STATUS"
 (defun newest-seq (entries cursor)
   (reduce #'max entries :key #'entry-seq :initial-value cursor))
 
-(defun sprt-steps (entries set-name)
+(defun set-entries (entries set-name events)
+  "ENTRIES about SET-NAME whose event is one of EVENTS, in order"
   (remove-if-not (lambda (entry)
-                   (and (eq (getf entry :event) :sprt-step)
+                   (and (member (getf entry :event) events)
                         (eq (getf entry :patch-set) set-name)))
                  entries))
+
+(defun sprt-steps (entries set-name)
+  (set-entries entries set-name '(:sprt-step)))
+
+(defun rollback-entries (entries set-name)
+  (set-entries entries set-name '(:rollback-decision :rollback-complete)))
+
+(defun anomaly-entries (entries set-name)
+  (set-entries entries set-name '(:canary-anomaly)))
 
 ;;; ---------------------------------------------------------------------
 ;;; One frame
@@ -201,11 +246,14 @@ Then it's the second value from TAIL-STATUS"
         :started (orders:live-session-started session)
         :audit-start-seq (orders:live-session-audit-start-seq session)))
 
-(defun read-session (session cursor faults)
-  "One frame's readings from the image, the plist NEXT-SNAPSHOT folds it."
-  (let ((ps (orders:live-session-patch-set session)))
+(defun read-session (session cursor faults seen)
+  "One frame's readings from the image, the plist NEXT-SNAPSHOT folds it. SEEN is
+(started . stage) from the frame before, or :NONE; :SEEN is this frame's"
+  (let* ((ps (orders:live-session-patch-set session))
+         (started (orders:live-session-started session))
+         (stage (read-stage ps)))
     (multiple-value-bind (entries tail) (new-audit-entries cursor)
-      (append (list :elapsed-ms (elapsed-ms (orders:live-session-started session))
+      (append (list :elapsed-ms (elapsed-ms started)
                     :audit-seq (newest-seq entries cursor)
                     :paused-at (orders:live-session-paused-at session)
                     :session (read-session-info session)
@@ -215,6 +263,11 @@ Then it's the second value from TAIL-STATUS"
                     :threads (read-lanes)
                     :bounds (read-sprt-bounds ps)
                     :sprt-steps (sprt-steps entries (splice:patch-set-name ps))
+                    :rollback-entries (rollback-entries entries (splice:patch-set-name ps))
+                    :anomaly-entries (anomaly-entries entries (splice:patch-set-name ps))
+                    :stage (getf stage :summary)
+                    :finished (finished-stage seen started (getf stage :object))
+                    :seen (cons started (getf stage :object))
                     :tail tail
                     :faults (with-act-fault faults))
               (read-orders (orders:live-session-orders session))))))
@@ -239,12 +292,14 @@ and migrate it"
       (add-fault *act-outcome* faults)
       faults))
 
-(defun fold-frame (previous session faults)
-  "Snapshot after PREVIOUS or a fault string when the image could not be read.
-Things like a registry race or a class mid-redefinition"
+(defun fold-frame (previous session faults seen)
+  "Snapshot after PREVIOUS and the stage it read as the next SEEN, or a fault string and
+SEEN unchanged when the image could not be read. Things like a registry race or a class
+mid-redefinition"
   (handler-case
-      (next-snapshot previous (read-session session (frame-cursor previous session) faults))
-    (error (e) (fault-string "frame skipped" e))))
+      (let ((readings (read-session session (frame-cursor previous session) faults seen)))
+        (values (next-snapshot previous readings) (getf readings :seen)))
+    (error (e) (values (fault-string "frame skipped" e) seen))))
 
 (defgeneric take-snapshot (sink snapshot)
   (:documentation "Hand SNAPSHOT to SINK. A sink is a function of the snapshot or a struct
@@ -266,29 +321,38 @@ with its own method: the recorder in record.lisp, the act's recording in driver.
 ;;; ---------------------------------------------------------------------
 ;;; Sampler thread
 
-(defun sample-session (snapshot faults session sinks)
+(defstruct (sampler-state (:constructor sampler-state (snapshot faults seen)))
+  "What the sampler carries from one frame to the next"
+  (snapshot nil :read-only t)           ; the snapshot to fold from
+  (faults '() :read-only t)             ; the faults the next snapshot reports
+  (seen :none :read-only t))            ; (started . stage) the last frame read, or :none
+
+(defun fresh-sampler-state ()
+  (sampler-state (empty-snapshot) '() :none))
+
+(defun sample-session (state session sinks)
   "SAMPLE-ONCE for a published SESSION. A frame read while the session was withdrawn is dropped
 since the next session may already be resetting the workload"
-  (let* ((previous (snapshot-for-session snapshot (orders:live-session-started session)))
-         (next (fold-frame previous session faults)))
-    (cond ((not (eq session orders:*live-session*)) (values snapshot faults))
-          ((stringp next) (values snapshot (add-fault next faults)))
-          (t (values next (call-sinks sinks next))))))
+  (let ((previous (snapshot-for-session (sampler-state-snapshot state)
+                                        (orders:live-session-started session)))
+        (faults (sampler-state-faults state)))
+    (multiple-value-bind (next seen) (fold-frame previous session faults (sampler-state-seen state))
+      (cond ((not (eq session orders:*live-session*)) state)
+            ((stringp next) (sampler-state (sampler-state-snapshot state) (add-fault next faults) seen))
+            (t (sampler-state next (call-sinks sinks next) seen))))))
 
-(defun sample-once (snapshot faults sinks)
-  "Returns SNAPSHOT to fold from next time and the faults the next snapshot reports.
-Between session it calls no sink"
+(defun sample-once (state sinks)
+  "The sampler state after one frame from STATE. Between sessions it calls no sink"
   (let ((session orders:*live-session*))
     (if session
-        (sample-session snapshot faults session sinks)
-        (values snapshot faults))))
+        (sample-session state session sinks)
+        state)))
 
 (defun run-sampler (sinks &key (period 0.1) (running (constantly t)))
   "Sample every PERIOD seconds while RUNNING is true. Returns :STOPPED"
-  (loop with snapshot = (empty-snapshot)
-        with faults = '()
+  (loop with state = (fresh-sampler-state)
         while (funcall running)
-        do (multiple-value-setq (snapshot faults) (sample-once snapshot faults sinks))
+        do (setf state (sample-once state sinks))
            (sleep period)
         finally (return :stopped)))
 

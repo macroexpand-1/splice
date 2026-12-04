@@ -97,9 +97,11 @@ retire it whatever happened."
 ;;; every time. Tests whose sets fail on errors still run real tasks, since an
 ;;; error reject does not depend on timing.
 
-(defun drive-outcomes (ps done-p &key (limit 2000))
+(defun drive-outcomes (ps done-p &key (limit 100000))
   "Report a healthy 1 ms outcome to PS for task ids 1 to LIMIT, each on the
-route its id draws, until DONE-P returns true."
+route its id draws, until DONE-P returns true. A stage scores nothing until
+the null ring holds *NULL-RING-SIZE* control outcomes, so LIMIT leaves room
+for that before any stage budget."
   (loop for id from 1 to limit
         until (funcall done-p)
         do (splice:report-outcome ps (splice::pin-route ps id) nil 1d0)))
