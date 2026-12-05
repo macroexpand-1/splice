@@ -1,0 +1,4 @@
+#!/bin/sh
+# Run from the repo root: the boot file resolves splice.asd against the working directory.
+# The --eval sets the REPL's package: LOAD rebinds *package*, so the IN-PACKAGE inside the boot file ends with it.
+exec rlwrap sbcl --load bin/demo-boot.lisp --eval '(in-package :splice-orders/demo-clog)'
