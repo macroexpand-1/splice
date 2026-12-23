@@ -109,9 +109,22 @@ its work. PS must be in the canary stage below 100. Returns the thread"
   (splice::eval-method-redefinition
    '(defmethod print-total ((order order) (stream stream))
      (format stream "$~,2f" (order-float-total order))))
-  (splice:unregister-patch-set 'currency-migration)
+  (discard-flagship-set)
   (setf splice::*migration-state* (splice::make-migration-state))
   (values))
+
+(defun discard-flagship-set ()
+  "Drop the flagship set from the registry in whatever state the last session
+left it, canceling its pending seal. Returns :DISCARDED or :NONE"
+  ;; Not WITHDRAW-PATCH-SET: that refuses a set under way or frozen, and the
+  ;; reset has already put the world back by hand.
+  (let ((ps (splice:find-patch-set 'currency-migration)))
+    (if ps
+        (splice::with-set-lock (ps)
+          (splice::cancel-seal-timer ps)
+          (remhash 'currency-migration splice::*patch-sets*)
+          :discarded)
+        :none)))
 
 (defun snapshot-order (order)
   (list :id (order-id order)
@@ -203,7 +216,7 @@ from the stage budgets with BUDGETED-TASK-CAP."
                      :max-tasks (session-task-cap max-tasks ramp alpha beta min-effect)
                      :touch-every touch-pre-existing-every))
            (tasks-run (run-session-load session rng)))
-      (splice:wait-for-state ps '(:promoted :rolled-back :frozen) :timeout settle-timeout)
+      (splice::wait-until-state ps #'splice::settled-state-p :timeout settle-timeout)
       (let ((result (collect-session-result session tasks-run pre-snapshot start)))
         (unless quiet
           (print-session-line fault seed result))
@@ -350,19 +363,27 @@ when the session began, in internal real time"
 
 (defun detection-observations-from-audit (&optional (after-seq 0))
   "SPRT sample count at the rollback decision, read from audit log entries
-after AFTER-SEQ. Returns the count, :NO-LOG or :NO-SPRT-REJECT"
+after AFTER-SEQ. Returns the count, :NO-LOG or :NO-SPRT-REJECT. Signals when
+a line does not read as an entry"
   (if splice:*audit-log*
-      (let ((*package* (find-package :splice)))
-        (loop for line in (copy-audit-lines splice:*audit-log*)
-              for entry = (ignore-errors (read-from-string line))
-              when (and entry (<= (getf entry :seq 0) after-seq))
-                do (return :no-sprt-reject) ; lines are newest-first; past the session
-              when (and entry (eq (getf entry :event) :rollback-decision))
-                do (let ((trigger (getf entry :trigger)))
-                     (when (and (consp trigger) (eq (first trigger) :sprt-reject))
-                       (return (getf (second trigger) :n))))
-              finally (return :no-sprt-reject)))
+      (loop for line in (copy-audit-lines splice:*audit-log*)
+            for entry = (audit-entry-of-line line)
+            when (<= (getf entry :seq) after-seq)
+              do (return :no-sprt-reject) ; lines are newest-first; past the session
+            when (eq (getf entry :event) :rollback-decision)
+              do (let ((trigger (getf entry :trigger)))
+                   (when (and (consp trigger) (eq (first trigger) :sprt-reject))
+                     (return (getf (second trigger) :n))))
+            finally (return :no-sprt-reject))
       :no-log))
+
+(defun audit-entry-of-line (line)
+  "The entry audit log LINE holds, read with evaluation off. Signals when it
+holds none"
+  (let ((entry (splice::entry-of-line line)))
+    (unless (and (consp entry) (integerp (getf entry :seq)))
+      (error "audit log line holds no entry: ~a" line))
+    entry))
 
 (defun copy-audit-lines (log)
   "LOG's in-memory lines, newest first, copied under its lock because AUDIT trims them in place"

@@ -170,7 +170,7 @@ Returns :reached, or :cap-reached after ten thousand tasks"
     (declare (ignore path))
     (let* ((seen (list '()))
            (ps (route-probe-set seen)))
-      (splice:unregister-patch-set 'route-probe-patch)
+      (splice:withdraw-patch-set 'route-probe-patch)
       (splice:register-patch-set ps)
       (unwind-protect
            (progn
@@ -181,4 +181,4 @@ Returns :reached, or :cap-reached after ten thousand tasks"
              (is (equal '(:old :old) (car seen)) "seen ~s" (car seen)))
         (when (splice::canary-stage-p (splice:patch-set-state ps))
           (roll-back-and-wait ps))
-        (splice:unregister-patch-set 'route-probe-patch)))))
+        (splice:withdraw-patch-set 'route-probe-patch)))))

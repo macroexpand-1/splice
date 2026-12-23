@@ -67,7 +67,7 @@
                                       paired-fallback lossy)
   "Register a fresh flagship patch set. Faults come from *FAULT*, so one set
 serves every session."
-  (splice:unregister-patch-set 'currency-migration)
+  (splice:withdraw-patch-set 'currency-migration)
   (splice:register-patch-set
    (splice::make-patch-set
     :name 'currency-migration

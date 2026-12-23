@@ -195,17 +195,43 @@ would be the sampler's."
     (is (eq :trimmed status))))
 
 (test detection-reads-the-lines-under-the-lock
-  "Detection waits for the log's lock, since AUDIT trims the lines in place."
+  "Detection waits for the log's lock, since AUDIT trims the lines in place.
+The test holds the lock while detection starts, then adds a reject line and
+lets go, so detection sees the line only if it read under the lock."
   (with-demo-log (path)
     (declare (ignore path))
-    (let* ((lock (splice::audit-log-lock splice:*audit-log*))
+    (let* ((log splice:*audit-log*)
+           (lock (splice::audit-log-lock log))
+           (started (sb-thread:make-semaphore :name "test-detection-started"))
            (reader nil))
-      (sb-thread:with-mutex (lock)
-        (setf reader (sb-thread:make-thread #'orders::detection-observations-from-audit
-                                            :name "test-detection"))
-        (sleep 0.2)
-        (is (sb-thread:thread-alive-p reader)))
-      (is (eq :no-sprt-reject (sb-thread:join-thread reader :default :not-joined :timeout 5))))))
+      (unwind-protect
+           (progn
+             (sb-thread:with-mutex (lock)
+               (setf reader (sb-thread:make-thread
+                             (lambda ()
+                               (sb-thread:signal-semaphore started)
+                               (let ((splice:*audit-log* log))
+                                 (orders::detection-observations-from-audit)))
+                             :name "test-detection"))
+               (is (sb-thread:wait-on-semaphore started :timeout 60))
+               (push "(:seq 999999 :event :rollback-decision :trigger (:sprt-reject (:n 17)))"
+                     (splice::audit-log-lines log)))
+             (is (eql 17 (sb-thread:join-thread reader :default :not-joined :timeout 60))))
+        (sb-thread:with-mutex (lock)
+          (pop (splice::audit-log-lines log)))))))
+
+(test detection-refuses-a-line-that-is-not-an-entry
+  "A corrupt line is an error, not a session with no reject. Reading it never
+evaluates what it holds"
+  (with-demo-log (path)
+    (declare (ignore path))
+    (let ((log splice:*audit-log*))
+      (dolist (line '("(:seq 99 :event" "(:seq #.(+ 1 2) :event :rollback-decision)"))
+        (sb-thread:with-mutex ((splice::audit-log-lock log))
+          (push line (splice::audit-log-lines log)))
+        (signals error (orders::detection-observations-from-audit))
+        (sb-thread:with-mutex ((splice::audit-log-lock log))
+          (pop (splice::audit-log-lines log)))))))
 
 (test classify-order-states
   (is (eq :pending (d::classify-order t t)))

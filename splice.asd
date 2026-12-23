@@ -39,10 +39,26 @@ the member. No transport, so like splice it loads no SBCL contribs."
   :description "The cluster's TCP transport: sexps over sockets."
   :author "splice project"
   :license "BSD-2-Clause"
-  :depends-on ("splice/cluster" "sb-bsd-sockets")
+  :depends-on ("splice/cluster" "sb-bsd-sockets" "sb-posix" "sb-concurrency")
   :serial t
   :components ((:module "src"
-                :components ((:file "cluster-tcp")))))
+                :components ((:file "cluster-tcp"))))
+  :in-order-to ((test-op (test-op "splice/cluster-tcp-tests"))))
+
+(defsystem "splice/cluster-tcp-tests"
+  :description "Tests of the TCP transport over real loopback sockets: refusing
+unauthenticated frames, surviving malformed ones, and a stalled member."
+  :depends-on ("splice/cluster-tests" "splice/cluster-tcp" "fiveam")
+  :components ((:module "test/integration"
+                :serial t
+                :components ((:file "cluster-tcp-fixtures")
+                             (:file "cluster-tcp"))))
+  :perform (test-op (o c)
+                    (declare (ignore o c))
+                    (unless (uiop:symbol-call :fiveam :run!
+                                              (uiop:find-symbol* :cluster-tcp
+                                                                 :splice-tests))
+                      (error "splice cluster TCP tests failed"))))
 
 (defsystem "splice/tests"
   :description "Unit tests. Fast enough to run on every change."
@@ -61,7 +77,9 @@ the member. No transport, so like splice it loads no SBCL contribs."
                              (:file "migration")
                              (:file "lifecycle")
                              (:file "reconstruct")
-                             (:file "decisions"))))
+                             (:file "decisions")))
+               ;; run as a script by the pre-push hook and CI, never compiled
+               (:static-file "test/check.lisp"))
   :perform (test-op (o c)
                     (declare (ignore o c))
                     (unless (uiop:symbol-call :fiveam :run!

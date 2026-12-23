@@ -9,7 +9,10 @@
   (orders nil :read-only t)
   ;; mutable
   (stopping nil)
-  (worker nil))
+  (worker :none))
+
+(defconstant +workload-stop-seconds+ 10
+  "How long the final report waits for the orders thread to see it should stop")
 
 ;;; ---------------------------------------------------------------------
 ;;; Workload
@@ -61,21 +64,42 @@ come from a seeded RNG of this thread's own, as in a local session"
         (sb-thread:make-thread (lambda () (run-member-workload workload cluster-member ps))
                                :name "member-workload")))
 
-(defmethod splice/cluster:final-report-fields ((workload orders-workload) ps)
-  "Stop the workload; it adds no fields of its own"
-  (declare (ignore ps))
+(defun stop-workload (workload)
+  "Tell WORKLOAD's orders thread to stop and join it within
++WORKLOAD-STOP-SECONDS+. Returns :JOINED, :TIMED-OUT, or :NOT-STARTED when
+nothing committed"
   (setf (orders-workload-stopping workload) t)
   (let ((worker (orders-workload-worker workload)))
-    (when worker
-      (ignore-errors (sb-thread:join-thread worker))))
+    (if (eq worker :none)
+        :not-started
+        (progn
+          (sb-thread:join-thread worker :default :not-joined :timeout +workload-stop-seconds+)
+          (if (sb-thread:thread-alive-p worker) :timed-out :joined)))))
+
+(defmethod splice/cluster:final-report-fields ((workload orders-workload) ps)
+  "Stop the workload, auditing one still running past its deadline. It adds
+no fields of its own"
+  (declare (ignore ps))
+  (when (eq :timed-out (stop-workload workload))
+    (splice:audit :member-workload-stuck))
   '())
 
+(defun orders-host (listener fault)
+  "The orders workload for LISTENER's port, closing LISTENER when it cannot be made"
+  (let ((port (splice/cluster:member-listener-port listener))
+        (host :none))
+    (unwind-protect
+         (setf host (make-orders-workload port (prepare-harness port fault)))
+      (when (eq host :none)
+        (splice/cluster:close-member-listener listener)))))
+
 (defun run-orders-member (&key (port 7801)
-                            (log-path (format nil "/tmp/splice-member-~a.log" port))
+                            (key-file (splice/cluster:cluster-key-path))
                             fault)
-  "Serve cluster on loopback PORT, driving the orders workload once committed.
-FAULT (a fault kind) is injected into this member only."
-  (splice/cluster:run-member
-   :port port
-   :log-path log-path
-   :host (make-orders-workload port (prepare-harness port fault))))
+  "Serve cluster on loopback PORT, driving the orders workload once committed,
+and log to MEMBER-LOG-PATH for that port. FAULT (a fault kind) is injected
+into this member only. Signals CLUSTER-PORT-TAKEN when another socket holds PORT"
+  (let ((listener (splice/cluster:open-member-listener :port port)))
+    (splice/cluster:run-member listener
+                               :key-file key-file
+                               :host (orders-host listener fault))))

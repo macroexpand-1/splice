@@ -126,7 +126,7 @@ Each entry is fsynced and checkpointed, and a torn last line is cut and recorded
   CI runs SBCL 2.6.9 and the current Arch Linux release.
 - The core system `splice` loads no libraries beyond SBCL itself.
 - The tests need [FiveAM](https://github.com/lispci/fiveam).
-- The TCP cluster transport needs `sb-bsd-sockets`, which ships with SBCL.
+- The TCP cluster transport needs `sb-bsd-sockets`, `sb-posix`, and `sb-concurrency`, which ship with SBCL.
 
 ## Getting Started
 
@@ -203,7 +203,7 @@ The [Primer](manual/primer.md) walks through it.
 - Call sites that are inlined, block-compiled, or inside `flet` and `labels` bypass the shims.
 - Promotion changes the image, not your source files.
   A restart that reloads the source brings the old code back.
-- The multi-image cluster layer is a prototype, with no message authentication and no heartbeats.
+- The multi-image cluster layer is a prototype, with no gate on promotion and no encryption.
 
 ## License
 

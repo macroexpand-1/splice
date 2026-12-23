@@ -192,9 +192,18 @@ call OLD accepts, or :COVERS"
           (format nil "~a is not fbound; cannot patch what isn't there"
                   (fn-patch-name fp)))))
 
+(defun finished-state-p (state)
+  "True when a set in STATE can no longer route a call to new code."
+  (member state '(:rolled-back :promoted :vetoed :withdrawn)))
+
 (defun finished-p (ps)
   "True once PS can no longer route a call to new code."
-  (member (patch-set-state ps) '(:rolled-back :promoted :vetoed)))
+  (finished-state-p (patch-set-state ps)))
+
+(defun settled-state-p (state)
+  "True when a set in STATE will not move again without an operator: it is
+finished or frozen"
+  (or (finished-state-p state) (eq state :frozen)))
 
 (defun other-in-flight-sets (ps)
   "Every registered set other than PS that is not finished."
@@ -414,20 +423,19 @@ above the one before"
                                 (patch-set-class-patches ps))))
 
 (defun check-name-free (ps)
-  "Veto PS when the registry holds a different set of its name that is past
-:REGISTERED and not finished, since replacing it would orphan its shims"
+  "Veto PS when the registry holds a different, unfinished set of its name.
+Replacing it would orphan whoever holds it, and its shims once installed"
   (let ((existing (gethash (patch-set-name ps) *patch-sets*)))
     (when (and existing
                (not (eq existing ps))
-               (not (eq :registered (patch-set-state existing)))
                (not (finished-p existing)))
       (veto ps :static-name-in-use
-            (format nil "~a is ~a; roll it back or let it finish first"
+            (format nil "~a is ~a; withdraw it, roll it back or let it finish first"
                     (patch-set-name ps) (patch-set-state existing))))))
 
 (defun register-patch-set (ps)
   "Store PS, capture what it replaces, run the static checks and audit it.
-Any failed check vetoes PS. A same-named set that is still in flight is never
+Any failed check vetoes PS. A same-named set that is not finished is never
 replaced: PS is vetoed instead, before it is stored."
   (check-name-free ps)
   (setf (gethash (patch-set-name ps) *patch-sets*) ps)

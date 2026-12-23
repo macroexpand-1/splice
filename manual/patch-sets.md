@@ -122,7 +122,7 @@ Registration runs these checks, and the first one to fail vetoes the set.
 
 | Check | Veto Kind | Fails When |
 | --- | --- | --- |
-| Name | `:static-name-in-use` | An unfinished set of the same name is past registered |
+| Name | `:static-name-in-use` | An unfinished set of the same name is in the registry |
 | Existence | `:static-missing` | A function, generic function, class, or method is missing |
 | Subclasses | `:has-subclasses` | A class clause's class has direct subclasses |
 | Slot specs | `:bad-slot-spec` | An added slot uses an option splice does not know |
@@ -133,8 +133,10 @@ Registration runs these checks, and the first one to fail vetoes the set.
 | Inlining | `:static-inlining` | The function is proclaimed `inline` or `maybe-inline` |
 
 A missing function here means one that is not fbound.
-A set is finished once it is `:rolled-back`, `:promoted`, or `:vetoed`.
-A same-named set that is still registered or finished is replaced by the new declaration.
+A set is finished once it is `:rolled-back`, `:promoted`, `:vetoed`, or `:withdrawn`.
+A same-named set that is finished is replaced by the new declaration.
+One that is still registered, or anywhere past it short of finished, is never replaced, so nothing holding it is left with a set the registry has forgotten.
+To declare a set again at the REPL before installing it, withdraw the old one first with `(splice:withdraw-patch-set name)`.
 The overlap check compares function and class clauses; two sets may name the same method.
 
 The exact lambda-list rules are under [Lambda-List Coverage](#lambda-list-coverage).
@@ -192,7 +194,7 @@ Keep runtime checks short, and do not open `with-task` inside one (see [Runtime 
 | `defpatch-set` | Macro | Builds a set from clauses and registers it; returns the set |
 | `register-patch-set` | Function | `(register-patch-set set)` runs the checks and stores `set`; returns it |
 | `find-patch-set` | Function | `(find-patch-set name)` returns the set, or `nil` when none is registered |
-| `unregister-patch-set` | Function | `(unregister-patch-set name)` removes the registry entry |
+| `withdraw-patch-set` | Function | `(withdraw-patch-set name)` takes a registered or finished set out of the registry |
 | `patch-set` | Type | The structure type of a set |
 | `patch-set-name` | Accessor | The set's name symbol |
 | `patch-set-state` | Accessor | The lifecycle state keyword, such as `:registered` or `:canary-25` |
@@ -203,10 +205,18 @@ Keep runtime checks short, and do not open `with-task` inside one (see [Runtime 
 Operator functions such as `install` and `roll-back` take a name or a set.
 A name nothing registered signals `unknown-patch-set`.
 
-`unregister-patch-set` only removes the entry.
-It does not look at the state, remove shims, or restore code.
-A live set that is unregistered stops pinning new tasks, so its shims send every call to old code.
-Use it on finished sets.
+`withdraw-patch-set` returns what it did.
+
+| Set's State | Effect | Returns |
+| --- | --- | --- |
+| `:registered` | Moves to `:withdrawn` and leaves the registry, so anyone still holding the set cannot install it | `:withdrawn` |
+| Finished | Leaves the registry with its state unchanged; a pending seal is canceled | `:forgotten` |
+| No set of that name | Nothing | `:unknown` |
+| Anything else | Signals `illegal-transition` with the requested `:withdraw` | |
+
+A set under way is refused because forgetting it would leave its shims installed with nothing to roll them back.
+Roll it back, or let it finish, first.
+Withdrawing never removes shims or restores code.
 
 ## Details
 

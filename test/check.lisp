@@ -72,9 +72,8 @@ OPERATION, a string such as \"asdf:test-system\", on SYSTEM-NAME"
 (defparameter *checks*
   (list (test-check "splice")
         (test-check "splice/cluster")
-        ;; Checks that the transport compiles, and that the protocol loads
-        ;; without the orders example. No test opens a socket yet.
-        (load-check "splice/cluster-tcp")
+        ;; The transport over real loopback sockets, without the orders example.
+        (test-check "splice/cluster-tcp")
         ;; Compiles the criteria without running them; see the header.
         (load-check "splice-orders/criteria")
         (test-check "splice/integration-tests")
