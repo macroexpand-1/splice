@@ -18,6 +18,16 @@
 (asdf:load-asd *orders-asd*)
 (asdf:load-system "splice-orders/cluster")
 
+(defvar *key-file* (splice/cluster:cluster-key-path))
+
+(unless (probe-file *key-file*)
+  (format t "~&writing a cluster key to ~a~%" (splice/cluster:write-cluster-key *key-file*)))
+
+(defun check-port-free (port)
+  "Signal CLUSTER-PORT-TAKEN unless PORT is free, so a member that cannot bind
+fails here rather than silently in its own image"
+  (splice/cluster:close-member-listener (splice/cluster:open-member-listener :port port)))
+
 (defun spawn-member (port &optional fault)
   (sb-ext:run-program
    "sbcl"
@@ -32,6 +42,8 @@
 
 (format t "~%=== splice cluster demo: 1 conductor, 2 member SBCL images ===~%")
 (format t "spawning members on ports 7801 (healthy) and 7802 (latent fault)...~%")
+(check-port-free 7801)
+(check-port-free 7802)
 
 (let ((m1 (spawn-member 7801))
       (m2 (spawn-member 7802 :latent)))
@@ -42,18 +54,18 @@
                         ("127.0.0.1" 7802)))))
          (format t "~%--- final member reports ---~%")
          (dolist (f finals)
-           (format t "  member ~a: state=~a chain-ok=~a reconstruction=~a~%             reversal=~a~%"
-                   (getf f :port) (getf f :state) (getf f :chain-ok)
-                   (getf f :reconstruction-ok) (getf f :reversal)))
+           (format t "  member ~a: state=~a chain=~a reconstruction=~a~%             reversal=~a~%"
+                   (getf f :port) (getf f :state) (getf f :chain)
+                   (getf f :reconstruction) (getf f :reversal)))
          (format t "~%verdict:~%")
          (format t "  both members rolled back:  ~a~%"
                  (every (lambda (f) (eq (getf f :state) :rolled-back)) finals))
          (format t "  both audit chains intact:  ~a~%"
-                 (every (lambda (f) (getf f :chain-ok)) finals))
+                 (every (lambda (f) (eq (getf f :chain) :intact)) finals))
          (format t "  both reconstructions ok:   ~a~%"
-                 (every (lambda (f) (getf f :reconstruction-ok)) finals))
+                 (every (lambda (f) (eq (getf f :reconstruction) :matches)) finals))
          (multiple-value-bind (ok entry-count)
-             (splice:verify-audit-chain "/tmp/splice-conductor.log")
+             (splice:verify-audit-chain (splice/cluster:conductor-log-path))
            (format t "  conductor log intact:      ~a (~a entries)~%"
                    ok entry-count)))
     (ignore-errors (sb-ext:process-kill m1 15))

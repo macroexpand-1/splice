@@ -177,7 +177,7 @@ observations go by. Returns the verdict."
   "Run BODY, then drop the patch sets NAMES from the registry whatever
 happened, so one test's sets never overlap with the next test's."
   `(unwind-protect (progn ,@body)
-     (dolist (name ',names) (splice:unregister-patch-set name))))
+     (dolist (name ',names) (splice:withdraw-patch-set name))))
 
 (defun contract (name check-fn)
   (splice::make-contract :name name :check-fn check-fn :source (list name)))

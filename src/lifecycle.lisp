@@ -659,25 +659,55 @@ Sealing again retries any straggler that failed."
 :NOT-ROLLED-BACK"
   (patch-set-last-reversal-report (resolve-patch-set name)))
 
-(defun unregister-patch-set (name)
-  "Forget the set NAME, canceling its pending seal. Under the set's lock, so a
-seal timer that is rescheduling itself either finishes first and is canceled
-here, or runs after and finds the set gone. Returns :UNREGISTERED or :UNKNOWN."
+(defun withdraw-patch-set (name)
+  "Take the set NAME out of the registry. A set never installed moves to
+:WITHDRAWN, so whoever still holds it cannot install it. A finished set is
+forgotten and its pending seal canceled. Returns :WITHDRAWN, :FORGOTTEN or
+:UNKNOWN. Signals ILLEGAL-TRANSITION for a set still under way, since
+forgetting it would orphan its shims"
   (let ((ps (find-patch-set name)))
-    (if ps
-        (with-set-lock (ps)
-          (cancel-seal-timer ps)
-          (remhash name *patch-sets*)
-          :unregistered)
-        :unknown)))
+    (cond ((null ps) :unknown)
+          ((eq :withdrawn (withdraw-registered-set ps)) :withdrawn)
+          (t (forget-finished-set ps)))))
+
+(defun forget-finished-set (ps)
+  "Remove finished PS from the registry, under its lock, so a seal timer that
+is rescheduling itself either finishes first and is canceled here, or runs
+after and finds the set gone. Returns :FORGOTTEN, or :UNKNOWN when the
+registry no longer holds PS"
+  (with-set-lock (ps)
+    (cond ((not (eq ps (find-patch-set (patch-set-name ps)))) :unknown)
+          ((finished-p ps)
+           (cancel-seal-timer ps)
+           (remhash (patch-set-name ps) *patch-sets*)
+           :forgotten)
+          (t (refuse-locked ps :withdraw)))))
+
+(defun withdraw-registered-set (ps)
+  "Move PS from :REGISTERED to :WITHDRAWN and unregister it, under its lock,
+so no install can start on it first or after. Returns :WITHDRAWN, or
+:NOT-REGISTERED when it has moved on or the registry holds another set of its
+name."
+  (with-set-lock (ps)
+    (if (and (eq :registered (patch-set-state ps))
+             (eq ps (find-patch-set (patch-set-name ps))))
+        (progn (transition ps :withdrawn)
+               (remhash (patch-set-name ps) *patch-sets*)
+               :withdrawn)
+        :not-registered)))
 
 (defun wait-for-state (name-or-ps states &key (timeout 30))
   "Block until the set reaches one of STATES and return it or :TIMEOUT"
+  (wait-until-state name-or-ps (lambda (state) (member state states)) :timeout timeout))
+
+(defun wait-until-state (name-or-ps state-p &key (timeout 30))
+  "Block until STATE-P is true of the set's state and return that state or
+:TIMEOUT"
   (let ((ps (resolve-patch-set name-or-ps))
         (deadline (+ (get-internal-real-time)
                      (* timeout internal-time-units-per-second))))
     (loop
       (let ((state (patch-set-state ps)))
-        (when (member state states) (return state))
+        (when (funcall state-p state) (return state))
         (when (> (get-internal-real-time) deadline) (return :timeout))
         (sleep 0.01)))))

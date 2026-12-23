@@ -294,14 +294,14 @@
       (is (eq :promoted
               (splice::migration-entry-phase (splice::entry-for-class 'migrant)))))))
 
-(test unregistering-a-set-cancels-its-seal
+(test withdrawing-a-promoted-set-cancels-its-seal
   (with-patch-set-names (timer-probe)
     (let ((ps (splice::make-patch-set :name 'timer-probe :state :promoted)))
       (setf (gethash 'timer-probe splice::*patch-sets*) ps)
       (splice::with-set-lock (ps)
         (splice::schedule-seal ps 3600))
       (let ((timer (splice::patch-set-seal-timer ps)))
-        (is (eq :unregistered (splice:unregister-patch-set 'timer-probe)))
+        (is (eq :forgotten (splice:withdraw-patch-set 'timer-probe)))
         (is (eq :none (splice::patch-set-seal-timer ps)))
         (is-false (member timer (sb-ext:list-all-timers)))))))
 

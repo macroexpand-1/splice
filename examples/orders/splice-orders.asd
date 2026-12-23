@@ -36,13 +36,14 @@ artifacts/criteria-report.md with the measured numbers."
 
 (defsystem "splice-orders/tests"
   :description "The example's tests: the observer hooks the demo uses, and
-what a rollback of the currency set restores."
-  :depends-on ("splice-orders" "fiveam")
+what a rollback of the currency set restores, and the cluster member's host."
+  :depends-on ("splice-orders" "splice-orders/cluster" "fiveam")
   :components ((:module "test"
                 :serial t
                 :components ((:file "package")
                              (:file "hooks")
-                             (:file "rollback"))))
+                             (:file "rollback")
+                             (:file "cluster-member"))))
   :perform (test-op (o c)
                     (declare (ignore o c))
                     (unless (uiop:symbol-call :fiveam :run!

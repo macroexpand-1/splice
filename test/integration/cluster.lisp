@@ -31,7 +31,7 @@
            (is (eq :done (splice/cluster:conductor-phase conductor)))
            (is (equal '((:member :m1 :state :rolled-back :reversal nil))
                       (splice/cluster:conductor-finals conductor)))
-           (is (every #'wire-value-p (test-wire-seen wire))
+           (is (every #'splice/cluster::wire-value-p (test-wire-seen wire))
                "a message held something other than a wire value!"))
       (let ((ps (splice:find-patch-set 'protocol-probe-set)))
         (when ps (retire  ps))))))

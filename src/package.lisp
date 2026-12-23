@@ -5,7 +5,7 @@
 
   (:export
    ;; patch-set declaration and registry
-   #:defpatch-set #:register-patch-set #:find-patch-set #:unregister-patch-set
+   #:defpatch-set #:register-patch-set #:find-patch-set #:withdraw-patch-set
    #:patch-set #:patch-set-name #:patch-set-state #:patch-set-description
    #:new                                ; contract-time accessor for new fns
 
@@ -55,4 +55,5 @@
    #:unknown-patch-set-name
 
    ;; utilities
-   #:sha256-hex #:sha256-octets-hex #:sha256-self-test))
+   #:sha256-hex #:sha256-octets-hex #:sha256-self-test
+   #:hmac-sha256 #:same-octets-p #:join-octets))

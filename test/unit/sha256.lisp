@@ -43,3 +43,28 @@
 
 (test self-test-passes
   (is (eq t (splice:sha256-self-test))))
+
+(defun hmac-hex (key text)
+  (with-output-to-string (out)
+    (loop for octet across (splice:hmac-sha256 key (sb-ext:string-to-octets text))
+          do (format out "~(~2,'0x~)" octet))))
+
+(defun repeated-octet (octet count)
+  (make-array count :element-type '(unsigned-byte 8) :initial-element octet))
+
+(test rfc-4231-hmac-vectors
+  "Test cases 1, 2 and 6 of RFC 4231: a short key, a key shorter than the
+digest, and a key longer than a block, which is hashed first"
+  (is (string= "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+               (hmac-hex (repeated-octet #x0b 20) "Hi There")))
+  (is (string= "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+               (hmac-hex (sb-ext:string-to-octets "Jefe") "what do ya want for nothing?")))
+  (is (string= "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+               (hmac-hex (repeated-octet #xaa 131)
+                         "Test Using Larger Than Block-Size Key - Hash Key First"))))
+
+(test same-octets-compares-content-and-length
+  (is (splice:same-octets-p (repeated-octet 1 4) (repeated-octet 1 4)))
+  (is (not (splice:same-octets-p (repeated-octet 1 4) (repeated-octet 1 3))))
+  (is (not (splice:same-octets-p (repeated-octet 1 4) (splice:join-octets (repeated-octet 1 3)
+                                                                          (repeated-octet 2 1))))))

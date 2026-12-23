@@ -167,6 +167,46 @@
       (is (eq :no-veto (register-veto (fn-patch-set 'same-name 'probe-one
                                                     (lambda (x) x))))))))
 
+(test registering-over-a-registered-set-of-the-same-name-is-vetoed
+  (with-patch-set-names (same-name)
+    (let ((registered (fn-patch-set 'same-name 'probe-one (lambda (x) x))))
+      (splice:register-patch-set registered)
+      (let ((veto (register-veto (fn-patch-set 'same-name 'probe-one (lambda (x) x)))))
+        (is (eq :static-name-in-use (splice:patch-vetoed-contract veto)))
+        (is (eq registered (splice:find-patch-set 'same-name)))
+        (is (eq :registered (splice:patch-set-state registered))))
+      (is (eq :withdrawn (splice::withdraw-registered-set registered)))
+      (is (eq :no-veto (register-veto (fn-patch-set 'same-name 'probe-one
+                                                    (lambda (x) x))))))))
+
+(test withdrawing-a-registered-set-stops-its-install
+  (with-patch-set-names (withdrawn-probe)
+    (let ((ps (fn-patch-set 'withdrawn-probe 'probe-one (lambda (x) x))))
+      (splice:register-patch-set ps)
+      (is (eq :withdrawn (splice:withdraw-patch-set 'withdrawn-probe)))
+      (is (eq :withdrawn (splice:patch-set-state ps)))
+      (is (null (splice:find-patch-set 'withdrawn-probe)))
+      (signals splice:illegal-transition (splice:install ps))
+      (is (eq :unknown (splice:withdraw-patch-set 'withdrawn-probe))))))
+
+(test withdrawing-a-finished-set-forgets-it
+  (with-patch-set-names (finished-probe)
+    (let ((ps (fn-patch-set 'finished-probe 'probe-one (lambda (x) x))))
+      (splice:register-patch-set ps)
+      (setf (splice:patch-set-state ps) :rolled-back)
+      (is (eq :forgotten (splice:withdraw-patch-set 'finished-probe)))
+      (is (eq :rolled-back (splice:patch-set-state ps)))
+      (is (null (splice:find-patch-set 'finished-probe))))))
+
+(test withdrawing-a-set-under-way-is-refused
+  (with-patch-set-names (live-probe)
+    (let ((ps (fn-patch-set 'live-probe 'probe-one (lambda (x) x))))
+      (splice:register-patch-set ps)
+      (setf (splice:patch-set-state ps) :canary-50)
+      (signals splice:illegal-transition (splice:withdraw-patch-set 'live-probe))
+      (is (eq ps (splice:find-patch-set 'live-probe)))
+      (setf (splice:patch-set-state ps) :rolled-back))))
+
 (test a-ramp-that-falls-is-vetoed-at-registration
   (with-patch-set-names (falling-ramp)
     (let ((ps (fn-patch-set 'falling-ramp 'probe-one (lambda (x) x))))

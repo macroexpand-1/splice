@@ -92,12 +92,16 @@ Most items link to the chapter that covers the area.
 ## Cluster
 
 - **The cluster is a prototype.**
-  It has no heartbeats, no message authentication, and no gate on promotion.
-  A malformed message can kill a member.
+  It has no gate on promotion, so a member that promotes before a cluster rollback reaches it keeps its state.
   The pooled test can reject a healthy cluster more often than alpha.
+- **Liveness is coarse.**
+  Each side ticks once a second, and loss is 30 seconds of silence or a phase past its deadline.
+  A pause longer than that, such as a long stop-the-world collection, reads as loss and rolls back.
   See [Cluster Rollouts](cluster.md#known-gaps) for the full list.
 - **Loopback only.**
-  The TCP transport binds and connects to `127.0.0.1`, so every image runs on one machine.
+  A member binds `127.0.0.1`, so every image runs on one machine.
+- **Authenticated, not encrypted.**
+  Every message carries an HMAC under a shared key file, but anyone on the path can read it.
 - **Specs carry functions, classes, and contracts.**
   A cluster spec has no method patches and no minimum effect, so members use the default.
 

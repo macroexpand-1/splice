@@ -64,7 +64,7 @@ a promotion thread. A 4x smallest effect keeps the budget near 360."
   (unless (or (splice::finished-p ps)
               (eq :registered (splice:patch-set-state ps)))
     (roll-back-for-cleanup ps))
-  (splice:unregister-patch-set (splice:patch-set-name ps)))
+  (splice:withdraw-patch-set (splice:patch-set-name ps)))
 
 (defmacro with-installed-set ((var form) &body body)
   "Register and install the set FORM makes, bind it to VAR for BODY, and
@@ -221,7 +221,7 @@ keeps the lock for SECONDS. Returns the thread"
   "Run one task over PROTOCOL-PROBE while CLUSTER-MEMBER's set canaries
 sending its health every tenth task, otherwise wait a moment"
   (let ((ps (splice/cluster::member-patch-set cluster-member)))
-    (if (and ps (splice::canary-stage-p (splice:patch-set-state ps)))
+    (if (and (not (eq ps :none)) (splice::canary-stage-p (splice:patch-set-state ps)))
         (progn
           (splice:with-task (:id id :swallow-errors t)
             (funcall 'protocol-probe id))

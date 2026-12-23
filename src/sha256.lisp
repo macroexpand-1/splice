@@ -116,6 +116,33 @@
   "Hex SHA-256 of STRING (UTF-8)."
   (sha256-octets-hex (string-to-utf8 string)))
 
+;;; ---------------------------------------------------------------------
+;;; HMAC (RFC 2104)
+
+(defun join-octets (&rest vectors)
+  "VECTORS joined into one octet vector"
+  (apply #'concatenate '(vector (unsigned-byte 8)) vectors))
+
+(defun hmac-sha256 (key message)
+  "HMAC-SHA256 of the octet vector MESSAGE under the octet vector KEY, as 32 octets"
+  (let ((key-block (make-array 64 :element-type '(unsigned-byte 8) :initial-element 0)))
+    (replace key-block (if (> (length key) 64) (sha256-digest key) key))
+    (flet ((padded (pad)
+             (map '(vector (unsigned-byte 8)) (lambda (octet) (logxor octet pad)) key-block)))
+      (sha256-digest (join-octets (padded #x5c)
+                                  (sha256-digest (join-octets (padded #x36) message)))))))
+
+(defun same-octets-p (left right)
+  "True when the octet vectors LEFT and RIGHT are equal. Compares every octet
+whatever the first difference, so the time taken says nothing about where
+they differ"
+  (and (= (length left) (length right))
+       (zerop (loop with difference = 0
+                    for left-octet across left
+                    for right-octet across right
+                    do (setf difference (logior difference (logxor left-octet right-octet)))
+                    finally (return difference)))))
+
 (defun sha256-self-test ()
   "Validate against FIPS 180-4 test vectors; error if wrong."
   (assert (string= (sha256-hex "")

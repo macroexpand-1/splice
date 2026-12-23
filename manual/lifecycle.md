@@ -11,6 +11,7 @@ Each state is a keyword stored in the set and read with `patch-set-state`.
 | --- | --- |
 | `:registered` | Declared and checked; nothing is installed |
 | `:vetoed` | A check or contract failed; nothing is live |
+| `:withdrawn` | Taken out of the registry before install by `withdraw-patch-set` or a cluster member that finished; nothing is live |
 | `:installing` | `install` is running contracts and installing shims |
 | `:staged` | Shims in place; all traffic on old code |
 | `:canary-N` | A ramp stage with N percent of new tasks on new code |
@@ -27,7 +28,8 @@ A canary state names its percentage, such as `:canary-5`.
 A set enters promoting when the last stage passes.
 Swapping and restoring begin once the drain finishes.
 
-`:promoted`, `:rolled-back`, and `:vetoed` are terminal.
+`:promoted`, `:rolled-back`, `:vetoed`, and `:withdrawn` are terminal.
+Every operation refuses a withdrawn set, `install` included.
 An operator cannot move a set out of swapping or restoring, since code is changing in those states.
 
 ## Transitions
@@ -206,9 +208,10 @@ For `freeze` it is frozen, and for `seal-patch` it is sealed.
 `wait-for-state` blocks until a set reaches one of a list of states.
 Its signature is `(wait-for-state name-or-ps states &key (timeout 30))`, with the timeout in seconds.
 It returns the state reached, otherwise `:timeout`.
+To wait for a set to settle, list every terminal state and `:frozen`, so a vetoed or withdrawn set doesn't wait out the timeout.
 
 ```lisp
-(splice:wait-for-state 'orders-v2 '(:promoted :rolled-back :frozen) :timeout 60)
+(splice:wait-for-state 'orders-v2 '(:promoted :rolled-back :vetoed :withdrawn :frozen) :timeout 60)
 ```
 
 `patch-set-lifecycle-history` returns the set's transitions, oldest first, as `(state . universal-time)` pairs.
